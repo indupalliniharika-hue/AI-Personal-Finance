@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 
 from extractor import (
@@ -12,6 +12,7 @@ from extractor import (
     extract_document_pages,
 )
 from models import CompareRequest, QuestionRequest
+from services.auth_service import get_current_user
 from services.comparison_service import (
     compare_documents_rule_based,
     compare_documents_with_ai,
@@ -19,6 +20,7 @@ from services.comparison_service import (
 from services.database import (
     DatabaseConfigurationError,
     DatabaseConnectionError,
+    clear_chat_messages,
     get_document_record,
     list_chat_messages,
     try_save_chat_message,
@@ -66,9 +68,11 @@ def extract_financial_information(
         default=True,
         description="Set false to run deterministic regex extraction without calling Groq.",
     ),
+    current_user: dict = Depends(get_current_user),
 ):
-    """Extract structured financial fields (principal, APR, EMI, fees, dates, etc.)."""
-    file_path = resolve_upload_path(filename)
+    """Extract structured financial fields from a user-owned document."""
+    user_id = str(current_user["user_id"])
+    file_path = resolve_upload_path(filename, user_id=user_id)
     file_type = file_path.suffix.lstrip(".").upper()
 
     try:
@@ -101,8 +105,13 @@ def extract_financial_information(
 
 
 @router.post("/ask/{filename}")
-def ask_document_question(filename: str, payload: QuestionRequest):
-    """Answer a question about one or more uploaded documents using RAG (MiniLM + FAISS + Groq)."""
+def ask_document_question(
+    filename: str,
+    payload: QuestionRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    """Answer a question about one or more user-owned documents using RAG (MiniLM + FAISS + Groq)."""
+    user_id = str(current_user["user_id"])
     unique_filenames: list[str] = []
     for candidate in [filename, *payload.additional_filenames]:
         if candidate not in unique_filenames:
@@ -111,7 +120,7 @@ def ask_document_question(filename: str, payload: QuestionRequest):
     doc_entries: list[dict[str, object]] = []
     primary_file_type = ""
     for doc_name in unique_filenames:
-        file_path = resolve_upload_path(doc_name)
+        file_path = resolve_upload_path(doc_name, user_id=user_id)
         file_type = file_path.suffix.lstrip(".").upper()
         if not primary_file_type:
             primary_file_type = file_type
@@ -147,6 +156,7 @@ def ask_document_question(filename: str, payload: QuestionRequest):
                 question=payload.question.strip(),
                 top_k=payload.top_k,
                 response_language=payload.response_language,
+                user_id=user_id,
             )
         else:
             result = answer_question_multi(
@@ -154,6 +164,7 @@ def ask_document_question(filename: str, payload: QuestionRequest):
                 question=payload.question.strip(),
                 top_k=payload.top_k,
                 response_language=payload.response_language,
+                user_id=user_id,
             )
     except GroqConfigurationError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
@@ -177,6 +188,7 @@ def ask_document_question(filename: str, payload: QuestionRequest):
         language_code=lang_code,
         answer_found=bool(result.get("answer_found", False)),
         sources=list(result.get("sources") or []),
+        user_id=user_id,
     )
 
     return {
@@ -189,16 +201,36 @@ def ask_document_question(filename: str, payload: QuestionRequest):
 
 
 @router.get("/chat/history/{filename}")
-def get_chat_history(filename: str, limit: int = Query(default=50, ge=1, le=200)):
-    """Retrieve persisted Q&A chat history for an uploaded document."""
-    resolve_upload_path(filename)
+def get_chat_history(
+    filename: str,
+    limit: int = Query(default=50, ge=1, le=200),
+    current_user: dict = Depends(get_current_user),
+):
+    """Retrieve persisted Q&A chat history for a user-owned document."""
+    user_id = str(current_user["user_id"])
+    resolve_upload_path(filename, user_id=user_id)
     try:
-        messages = list_chat_messages(filename, limit=limit)
+        messages = list_chat_messages(filename, limit=limit, user_id=user_id)
     except DatabaseConfigurationError as exc:
         return {"filename": filename, "count": 0, "database_status": "not_configured", "message": str(exc), "messages": []}
     except DatabaseConnectionError as exc:
         return {"filename": filename, "count": 0, "database_status": "connection_error", "message": str(exc), "messages": []}
     return {"filename": filename, "count": len(messages), "database_status": "connected", "messages": messages}
+
+
+@router.delete("/chat/history/{filename}")
+def delete_chat_history(
+    filename: str,
+    current_user: dict = Depends(get_current_user),
+):
+    """Clear persisted Q&A chat history for a user-owned document."""
+    user_id = str(current_user["user_id"])
+    resolve_upload_path(filename, user_id=user_id)
+    try:
+        deleted_count = clear_chat_messages(filename, user_id=user_id)
+    except (DatabaseConfigurationError, DatabaseConnectionError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {"filename": filename, "status": "cleared", "deleted_count": deleted_count}
 
 
 @router.post("/compare")
@@ -208,13 +240,15 @@ def compare_two_documents(
         default=True,
         description="Set false to compare deterministically using regex extraction without calling Groq.",
     ),
+    current_user: dict = Depends(get_current_user),
 ):
-    """Compare two uploaded financial documents side by side."""
+    """Compare two user-owned financial documents side by side."""
+    user_id = str(current_user["user_id"])
     if payload.first_filename == payload.second_filename:
         raise HTTPException(status_code=400, detail="Please choose two different documents to compare.")
 
-    first_path = resolve_upload_path(payload.first_filename)
-    second_path = resolve_upload_path(payload.second_filename)
+    first_path = resolve_upload_path(payload.first_filename, user_id=user_id)
+    second_path = resolve_upload_path(payload.second_filename, user_id=user_id)
 
     try:
         _, first_pages = _safe_extract_pages(first_path)
@@ -265,9 +299,11 @@ def generate_pdf_report(
         default="en",
         description="Preferred summary language code (e.g. en, te, hi, ta, kn, ml). Note: standard PDF fonts best render Latin scripts.",
     ),
+    current_user: dict = Depends(get_current_user),
 ):
-    """Generate and download a formatted PDF report for an uploaded document."""
-    file_path = resolve_upload_path(filename)
+    """Generate and download a formatted PDF report for a user-owned document."""
+    user_id = str(current_user["user_id"])
+    file_path = resolve_upload_path(filename, user_id=user_id)
     file_type = file_path.suffix.lstrip(".").upper()
 
     try:
@@ -277,7 +313,7 @@ def generate_pdf_report(
 
     display_name = filename
     try:
-        meta = get_document_record(filename)
+        meta = get_document_record(filename, user_id=user_id)
         if meta and isinstance(meta.get("original_filename"), str):
             display_name = str(meta["original_filename"])
     except (DatabaseConfigurationError, DatabaseConnectionError):

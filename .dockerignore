@@ -1,0 +1,30 @@
+# Secrets and environment files
+.env
+.env.*
+!.env.example
+backend/.env
+backend/.env.*
+frontend/.env
+frontend/.env.*
+
+# Virtual environments & caches
+backend/.venv/
+venv/
+**/__pycache__/
+**/*.py[cod]
+**/.pytest_cache/
+
+# Frontend dependencies & build artifacts
+frontend/node_modules/
+frontend/dist/
+
+# User uploads, vector indexes & archives
+backend/uploads/
+backend/vector_store/
+*.zip
+*.zip.*
+*.tar.gz
+
+# Git & editor files
+.git/
+.gitignore

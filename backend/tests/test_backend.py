@@ -35,9 +35,27 @@ import config
 import extractor
 import summarizer
 from main import app
-from services import database, rag_service
+from services import auth_service, database, rag_service
+import utils
 
 client = TestClient(app)
+
+TEST_USER = {
+    "user_id": "testuser001",
+    "full_name": "Test User",
+    "email": "test@example.com",
+    "is_active": True,
+}
+
+
+@pytest.fixture(autouse=True)
+def _mock_authenticated_user():
+    """Run existing feature tests as an isolated authenticated user (real auth is tested in test_auth_and_isolation.py)."""
+    app.dependency_overrides[auth_service.get_current_user] = lambda: TEST_USER
+    try:
+        yield
+    finally:
+        app.dependency_overrides.pop(auth_service.get_current_user, None)
 
 
 def build_pdf_bytes(page_texts: list[str]) -> bytes:
@@ -167,10 +185,10 @@ def tracked_uploads():
     filenames: list[str] = []
     yield filenames
     for name in filenames:
-        path = config.UPLOAD_DIR / name
+        path = utils.get_user_upload_dir(TEST_USER["user_id"], create=False) / name
         if path.exists():
             path.unlink()
-        rag_service.delete_vector_index(name)
+        rag_service.delete_vector_index(name, user_id=TEST_USER["user_id"])
 
 
 def upload_helper(tracked: list[str], filename: str, content: bytes, content_type: str) -> str:
@@ -262,7 +280,7 @@ def test_multiple_upload_and_document_crud(tracked_uploads):
     r_del = client.delete(f"/documents/{saved_name}")
     assert r_del.status_code == 200
     assert r_del.json()["delete_status"] == "success"
-    assert not (config.UPLOAD_DIR / saved_name).exists()
+    assert not (utils.get_user_upload_dir(TEST_USER["user_id"], create=False) / saved_name).exists()
 
     # Confirm deleted file returns 404
     assert client.get(f"/documents/{saved_name}").status_code == 404
@@ -407,10 +425,13 @@ def test_existing_uploaded_pdf_preserved_if_present():
     existing = config.UPLOAD_DIR / "329d3f575c36415dbc84ad44f181a1cf.pdf"
     if not existing.exists():
         pytest.skip("Pre-existing sample PDF not present.")
+    # Legacy unowned PDF remains intact and readable on disk
+    file_type, pages = extractor.extract_document_pages(existing)
+    assert file_type == "PDF"
+    assert len("\n".join(p["text"] for p in pages)) > 100
+    # Newly authenticated user CANNOT access legacy unowned file via API
     resp = client.post(f"/extract/{existing.name}")
-    assert resp.status_code == 200
-    assert resp.json()["extraction_status"] == "success"
-    assert len(resp.json()["extracted_text"]) > 100
+    assert resp.status_code == 404
 
 
 # --- 4. Summarization & Groq Error Handling ---
@@ -713,8 +734,8 @@ def test_rag_chunking_and_qa_present_and_absent(tracked_uploads, monkeypatch):
         assert r_absent.json()["answer_found"] is False
         assert "not found" in r_absent.json()["answer"].lower()
 
-    # Verify deleting the document cleans up the FAISS index directory
-    index_dir = rag_service._get_index_dir(pdf_name)
+    # Verify deleting the document cleans up the user-scoped FAISS index directory
+    index_dir = rag_service._get_index_dir(pdf_name, user_id=TEST_USER["user_id"])
     assert index_dir.exists()
     r_del = client.delete(f"/documents/{pdf_name}")
     assert r_del.status_code == 200

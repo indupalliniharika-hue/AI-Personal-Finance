@@ -1,6 +1,7 @@
 """Multilingual endpoints: language registry, detection, translation, term explanation, and TTS prep."""
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import Response
 
 from extractor import (
     EmptyDocumentError,
@@ -8,7 +9,15 @@ from extractor import (
     TesseractUnavailableError,
     extract_document_pages,
 )
-from models import ExplainTermRequest, TextLanguageRequest, TranslateRequest, TTSRequest
+from models import (
+    ExplainTermRequest,
+    TextLanguageRequest,
+    TranslateRequest,
+    TTSExplanationSegmentsRequest,
+    TTSRequest,
+    TTSSynthesizeRequest,
+)
+from services.auth_service import get_current_user
 from services.language_service import (
     build_tts_segments,
     detect_language_of_text,
@@ -17,30 +26,17 @@ from services.language_service import (
     resolve_language,
     translate_pages_with_ai,
 )
+from services.tts_service import (
+    TTSSynthesisError,
+    TTSUnsupportedLanguageError,
+    build_explanation_speech_sections,
+    get_tts_voice_config,
+    synthesize_speech_bytes,
+)
 from summarizer import GroqConfigurationError, SummarizationError
 from utils import resolve_upload_path
 
 router = APIRouter(tags=["Multilingual & TTS"])
-
-
-def _extract_pages_or_http_error(filename: str):
-    file_path = resolve_upload_path(filename)
-    file_type = file_path.suffix.lstrip(".").upper()
-    try:
-        return file_type, *extract_document_pages(file_path)
-    except ScannedPDFError:
-        raise
-    except EmptyDocumentError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    except TesseractUnavailableError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(
-            status_code=500,
-            detail="An unexpected error occurred while extracting text from the document.",
-        ) from exc
 
 
 @router.get("/languages")
@@ -51,15 +47,21 @@ def get_supported_languages():
 
 
 @router.post("/detect-language")
-def detect_text_language(payload: TextLanguageRequest):
+def detect_text_language(
+    payload: TextLanguageRequest,
+    current_user: dict = Depends(get_current_user),
+):
     """Detect the language(s) of arbitrary text, including mixed-language breakdown."""
     return detect_language_of_text(payload.text)
 
 
 @router.post("/detect-language/{filename}")
-def detect_document_language(filename: str):
-    """Automatically detect the language(s) of an uploaded document."""
-    file_path = resolve_upload_path(filename)
+def detect_document_language(
+    filename: str,
+    current_user: dict = Depends(get_current_user),
+):
+    """Automatically detect the language(s) of a user-owned document."""
+    file_path = resolve_upload_path(filename, user_id=str(current_user["user_id"]))
     file_type = file_path.suffix.lstrip(".").upper()
     try:
         file_type, pages = extract_document_pages(file_path)
@@ -97,7 +99,11 @@ def detect_document_language(filename: str):
 
 
 @router.post("/translate/{filename}")
-def translate_document(filename: str, payload: TranslateRequest):
+def translate_document(
+    filename: str,
+    payload: TranslateRequest,
+    current_user: dict = Depends(get_current_user),
+):
     """Translate extracted document text into the target language, preserving original text."""
     lang_info = resolve_language(payload.target_language)
     if lang_info is None:
@@ -106,7 +112,7 @@ def translate_document(filename: str, payload: TranslateRequest):
             detail=f"Unsupported language '{payload.target_language}'. Call GET /languages for supported codes.",
         )
 
-    file_path = resolve_upload_path(filename)
+    file_path = resolve_upload_path(filename, user_id=str(current_user["user_id"]))
     file_type = file_path.suffix.lstrip(".").upper()
     try:
         file_type, pages = extract_document_pages(file_path)
@@ -141,7 +147,10 @@ def translate_document(filename: str, payload: TranslateRequest):
 
 
 @router.post("/explain-term")
-def explain_term_endpoint(payload: ExplainTermRequest):
+def explain_term_endpoint(
+    payload: ExplainTermRequest,
+    current_user: dict = Depends(get_current_user),
+):
     """Explain a complex financial term in simple everyday target language with an example."""
     try:
         return explain_financial_term(
@@ -165,12 +174,13 @@ def prepare_document_tts(
         default=None,
         description="Optional language code to translate text before preparing TTS segments.",
     ),
+    current_user: dict = Depends(get_current_user),
 ):
-    """Prepare section-by-section Text-to-Speech segments for accessible reading and highlighting."""
+    """Prepare section-by-section Text-to-Speech segments for a user-owned document."""
     req = payload or TTSRequest()
     target_lang = translate_to or req.language
 
-    file_path = resolve_upload_path(filename)
+    file_path = resolve_upload_path(filename, user_id=str(current_user["user_id"]))
     file_type = file_path.suffix.lstrip(".").upper()
     try:
         file_type, pages = extract_document_pages(file_path)
@@ -221,11 +231,87 @@ def prepare_document_tts(
         effective_pages,
         language_code=target_lang if (req.translate or req.override_text) else req.language,
     )
+    lang_code = tts_data["language"]["code"]
+    tts_cfg = get_tts_voice_config(lang_code) or {}
     return {
         "filename": filename,
         "file_type": file_type,
         "tts_status": "success",
         "mode": mode,
         "translation_notes": translation_notes,
+        "server_tts_supported": bool(tts_cfg.get("supported", False)),
+        "server_tts_engine": tts_cfg.get("engine"),
+        "server_tts_voice": tts_cfg.get("voice"),
         **tts_data,
+    }
+
+
+@router.post("/tts/synthesize")
+async def synthesize_tts_audio(
+    payload: TTSSynthesizeRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    """Synthesize real MP3 speech audio using edge-tts neural voices (or gTTS for Punjabi).
+
+    Never silently substitutes an English voice for non-English text.
+    """
+    lang_info = resolve_language(payload.language)
+    if lang_info is None:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported language '{payload.language}'. Call GET /languages for supported codes.",
+        )
+
+    try:
+        audio_bytes, engine, voice_used = await synthesize_speech_bytes(
+            text=payload.text,
+            language_code=lang_info["code"],
+            speed=payload.speed,
+            voice_override=payload.voice,
+        )
+    except TTSUnsupportedLanguageError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except TTSSynthesisError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    return Response(
+        content=audio_bytes,
+        media_type="audio/mpeg",
+        headers={
+            "X-TTS-Engine": engine,
+            "X-TTS-Voice": voice_used,
+            "X-TTS-Language": lang_info["code"],
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.post("/tts/explanation-segments")
+def prepare_explanation_tts_segments(
+    payload: TTSExplanationSegmentsRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    """Convert a structured AI summary into ordered spoken sections for playback and highlighting."""
+    lang_info = resolve_language(payload.language)
+    if lang_info is None:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported language '{payload.language}'.",
+        )
+    tts_cfg = get_tts_voice_config(lang_info["code"]) or {}
+    sections = build_explanation_speech_sections(payload.summary, lang_info["code"])
+    total_duration = round(sum(s["estimated_duration_seconds"] for s in sections), 1)
+    return {
+        "language": lang_info,
+        "tts_supported": bool(tts_cfg.get("supported", False)),
+        "tts_engine": tts_cfg.get("engine"),
+        "tts_voice": tts_cfg.get("voice"),
+        "total_sections": len(sections),
+        "estimated_total_seconds": total_duration,
+        "sections": sections,
+        "message": (
+            ""
+            if tts_cfg.get("supported", False)
+            else f"Voice output is currently unavailable for {lang_info['name']}. Translation and reading are still available."
+        ),
     }

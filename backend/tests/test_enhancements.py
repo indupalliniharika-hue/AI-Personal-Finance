@@ -20,10 +20,27 @@ if str(BACKEND_DIR) not in sys.path:
 import config
 import summarizer
 from main import app
-from services import budget_service, health_score_service, language_service, rag_service
+from services import auth_service, budget_service, health_score_service, language_service, rag_service
+import utils
 from tests.test_backend import build_pdf_bytes
 
 client = TestClient(app)
+
+TEST_USER = {
+    "user_id": "testuser002",
+    "full_name": "Enhancement Tester",
+    "email": "enhance@example.com",
+    "is_active": True,
+}
+
+
+@pytest.fixture(autouse=True)
+def _mock_authenticated_user():
+    app.dependency_overrides[auth_service.get_current_user] = lambda: TEST_USER
+    try:
+        yield
+    finally:
+        app.dependency_overrides.pop(auth_service.get_current_user, None)
 
 
 def _mock_groq(content: str) -> MagicMock:
@@ -39,10 +56,10 @@ def tracked_uploads():
     names: list[str] = []
     yield names
     for name in names:
-        p = config.UPLOAD_DIR / name
+        p = utils.get_user_upload_dir(TEST_USER["user_id"], create=False) / name
         if p.exists():
             p.unlink()
-        rag_service.delete_vector_index(name)
+        rag_service.delete_vector_index(name, user_id=TEST_USER["user_id"])
 
 
 def _upload_pdf(tracked: list[str], filename: str, pages: list[str]) -> str:
@@ -402,4 +419,108 @@ def test_dashboard_overview_and_cors_headers():
         assert "budget" in body
         assert "health_score" in body
         assert "recent_documents" in body
+        assert "upcoming_deadlines" in body
         assert "document_count" in body
+
+
+def test_clear_chat_history_endpoint(tracked_uploads):
+    pdf_name = _upload_pdf(tracked_uploads, "chat_clear.pdf", ["Loan Amount: Rs. 100,000"])
+    with patch("routers.analysis.clear_chat_messages", return_value=3):
+        r = client.delete(f"/chat/history/{pdf_name}")
+        assert r.status_code == 200
+        assert r.json() == {"filename": pdf_name, "status": "cleared", "deleted_count": 3}
+
+
+# --- 7. Voice Explanation & Neural TTS ---
+
+
+def test_languages_include_verified_tts_metadata():
+    r = client.get("/languages")
+    assert r.status_code == 200
+    by_code = {lang["code"]: lang for lang in r.json()["languages"]}
+    for code in ("en", "te", "hi", "ta", "kn", "ml", "bn", "mr", "gu", "pa", "ur"):
+        assert code in by_code
+        assert by_code[code]["translation_supported"] is True
+        assert by_code[code]["tts_supported"] is True
+        assert by_code[code]["tts_voice"]
+    # Odia honestly reports tts_supported=False (no edge-tts or gTTS voice available)
+    assert by_code["or"]["tts_supported"] is False
+
+
+def test_tts_synthesize_unsupported_and_mocked_success():
+    # Unsupported language returns 400 — NEVER silently falls back to English
+    r_odia = client.post("/tts/synthesize", json={"text": "ନମସ୍କାର", "language": "or"})
+    assert r_odia.status_code == 400
+    assert "unavailable" in r_odia.json()["detail"].lower()
+
+    r_invalid = client.post("/tts/synthesize", json={"text": "Hello", "language": "xx"})
+    assert r_invalid.status_code == 400
+
+    # Valid mocked Telugu MP3 synthesis
+    with patch(
+        "routers.language.synthesize_speech_bytes",
+        return_value=(b"ID3fake-mp3-bytes", "edge-tts", "te-IN-ShrutiNeural"),
+    ):
+        r_ok = client.post(
+            "/tts/synthesize",
+            json={"text": "మీరు తీసుకున్న అప్పులో ఇంకా ₹50,000 చెల్లించాల్సి ఉంది.", "language": "te", "speed": 1.0},
+        )
+        assert r_ok.status_code == 200
+        assert r_ok.headers["content-type"] == "audio/mpeg"
+        assert r_ok.headers["x-tts-engine"] == "edge-tts"
+        assert r_ok.headers["x-tts-voice"] == "te-IN-ShrutiNeural"
+        assert r_ok.headers["x-tts-language"] == "te"
+        assert len(r_ok.content) > 0
+
+
+def test_tts_explanation_segments_and_long_text_splitting():
+    from services import tts_service
+
+    # Long text splits cleanly at sentence boundaries
+    long_text = "This is a loan payment sentence. " * 120
+    chunks = tts_service.split_text_for_speech(long_text, max_chars=500)
+    assert len(chunks) >= 6
+    assert all(len(c) <= 500 for c in chunks)
+
+    summary = {
+        "simple_summary": "మీరు తీసుకున్న అప్పులో ఇంకా ₹50,000 చెల్లించాల్సి ఉంది.",
+        "amounts": ["₹50,000 మిగిలిన అసలు"],
+        "interest_rates": ["10.5% వడ్డీ రేటు"],
+        "emi": ["₹5,000 నెలవారీ EMI"],
+        "fees": [],
+        "penalties": [],
+        "payment_dates": ["ప్రతి నెల 5వ తేదీ"],
+        "financial_terms": [{"term": "EMI", "explanation": "ప్రతి నెల కట్టే స్థిర మొత్తం."}],
+        "missing_information": ["ఫీజుల వివరాలు పత్రంలో లేవు."],
+    }
+    r = client.post("/tts/explanation-segments", json={"summary": summary, "language": "te"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["tts_supported"] is True
+    assert body["tts_voice"] == "te-IN-ShrutiNeural"
+    assert body["total_sections"] == 7
+    assert body["sections"][0]["title"] == "సులభమైన వివరణ"
+
+
+def test_summarize_simple_words_style(tracked_uploads, monkeypatch):
+    pdf_name = _upload_pdf(tracked_uploads, "simple_en.pdf", ["Outstanding principal balance: Rs. 50,000"])
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_mock_simple_key")
+    mock_sum = json.dumps({
+        "simple_summary": "You still need to pay Rs. 50,000 on your loan.",
+        "financial_terms": [{"term": "Principal", "explanation": "The money you originally borrowed."}],
+        "amounts": ["Rs. 50,000 still left to pay"],
+        "interest_rates": [],
+        "emi": [],
+        "fees": [],
+        "penalties": [],
+        "payment_dates": [],
+        "missing_information": ["Interest rate was not found."],
+    })
+    with patch.object(summarizer, "Groq", return_value=_mock_groq(mock_sum)):
+        r = client.post(f"/summarize/{pdf_name}?language=en&style=simple")
+        assert r.status_code == 200
+        assert r.json()["explanation_style"] == "simple"
+        assert "50,000" in r.json()["summary"]["simple_summary"]
+
+    # Invalid style rejected by FastAPI validation
+    assert client.post(f"/summarize/{pdf_name}?style=bogus").status_code == 422

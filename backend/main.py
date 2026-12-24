@@ -1,9 +1,11 @@
 """FastAPI entry point for the AI Personal Finance Document Explainer backend."""
 
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from contextlib import asynccontextmanager
+
+from fastapi import Depends, FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 
-from config import is_groq_configured
+from config import get_allowed_origins, is_groq_configured, is_jwt_configured
 from extractor import (
     EmptyDocumentError,
     ScannedPDFError,
@@ -11,9 +13,12 @@ from extractor import (
     extract_document_pages,
     is_tesseract_available,
 )
-from routers import analysis, documents, finance, language, sessions
+from routers import analysis, auth, documents, finance, language, sessions
+from services.auth_service import get_current_user
 from services.database import (
     check_database_status,
+    close_mongo_client,
+    ensure_indexes,
     try_save_summary_record,
     try_sync_document_metadata,
     try_update_document_status,
@@ -26,6 +31,16 @@ from summarizer import (
 )
 from utils import resolve_upload_path, save_uploaded_file
 
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Initialize MongoDB indexes once on startup and close the pooled client on shutdown."""
+    ensure_indexes()
+    try:
+        yield
+    finally:
+        close_mongo_client()
+
+
 app = FastAPI(
     title="AI Personal Finance Document Explainer API",
     description=(
@@ -34,25 +49,21 @@ app = FastAPI(
         "and reporting on personal finance documents."
     ),
     version="2.0.0",
+    lifespan=lifespan,
 )
 
-# Enable CORS for local React/Vite frontend development
+# Enable CORS for origins configured via ALLOWED_ORIGINS (or local dev defaults)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "http://localhost:4173",
-        "http://127.0.0.1:4173",
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
-    ],
+    allow_origins=get_allowed_origins(),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-TTS-Engine", "X-TTS-Voice", "X-TTS-Language"],
 )
 
 # Register modular routers
+app.include_router(auth.router)
 app.include_router(documents.router)
 app.include_router(analysis.router)
 app.include_router(language.router)
@@ -73,6 +84,7 @@ def health_check():
         "status": "ok",
         "services": {
             "groq_configured": is_groq_configured(),
+            "jwt_configured": is_jwt_configured(),
             "tesseract_available": is_tesseract_available(),
             "mongodb": check_database_status(),
         },
@@ -80,15 +92,20 @@ def health_check():
 
 
 @app.post("/upload", tags=["Documents"])
-async def upload_document(file: UploadFile = File(...)):
-    """Upload a PDF, DOCX, JPG, JPEG, or PNG document (max 10 MB)."""
-    saved = await save_uploaded_file(file)
+async def upload_document(
+    file: UploadFile = File(...),
+    current_user: dict = Depends(get_current_user),
+):
+    """Upload a PDF, DOCX, JPG, JPEG, or PNG document (max 10 MB) into the authenticated user's storage."""
+    user_id = str(current_user["user_id"])
+    saved = await save_uploaded_file(file, user_id=user_id)
     db_sync = try_sync_document_metadata(
         original_filename=str(saved["original_filename"]),
         saved_filename=str(saved["saved_filename"]),
         file_type=str(saved["file_type"]),
         file_size_bytes=int(saved["file_size_bytes"]),
         processing_status="uploaded",
+        user_id=user_id,
     )
     return {
         "original_filename": saved["original_filename"],
@@ -101,15 +118,19 @@ async def upload_document(file: UploadFile = File(...)):
 
 
 @app.post("/extract/{filename}", tags=["Extraction"])
-def extract_text(filename: str):
-    """Extract text (and page/section references) from an uploaded file in backend/uploads."""
-    file_path = resolve_upload_path(filename)
+def extract_text(
+    filename: str,
+    current_user: dict = Depends(get_current_user),
+):
+    """Extract text (and page/section references) from an uploaded file owned by the authenticated user."""
+    user_id = str(current_user["user_id"])
+    file_path = resolve_upload_path(filename, user_id=user_id)
     file_type = file_path.suffix.lstrip(".").upper()
 
     try:
         file_type, pages = extract_document_pages(file_path)
     except ScannedPDFError as exc:
-        try_update_document_status(filename, "ocr_not_supported")
+        try_update_document_status(filename, "ocr_not_supported", user_id=user_id)
         return {
             "filename": filename,
             "file_type": file_type,
@@ -131,7 +152,7 @@ def extract_text(filename: str):
         ) from exc
 
     extracted_text = "\n\n".join(page["text"] for page in pages)
-    db_sync = try_update_document_status(filename, "extracted")
+    db_sync = try_update_document_status(filename, "extracted", user_id=user_id)
     return {
         "filename": filename,
         "file_type": file_type,
@@ -149,15 +170,22 @@ def summarize_document(
         default="en",
         description="Preferred summary language code (e.g. en, te, hi, ta, kn, ml).",
     ),
+    style: str = Query(
+        default="detailed",
+        pattern="^(simple|detailed)$",
+        description="Explanation style: 'simple' (Explain in Simple Words) or 'detailed'.",
+    ),
+    current_user: dict = Depends(get_current_user),
 ):
-    """Extract text from an uploaded document and summarize it with Groq in the selected language."""
-    file_path = resolve_upload_path(filename)
+    """Extract text from a user-owned document and summarize it with Groq in the selected language and style."""
+    user_id = str(current_user["user_id"])
+    file_path = resolve_upload_path(filename, user_id=user_id)
     file_type = file_path.suffix.lstrip(".").upper()
 
     try:
         file_type, pages = extract_document_pages(file_path)
     except ScannedPDFError as exc:
-        try_update_document_status(filename, "ocr_not_supported")
+        try_update_document_status(filename, "ocr_not_supported", user_id=user_id)
         return {
             "filename": filename,
             "file_type": file_type,
@@ -178,11 +206,13 @@ def summarize_document(
 
     extracted_text = "\n\n".join(page["text"] for page in pages)
     target_lang = resolve_language(language)
+    lang_code = target_lang["code"] if target_lang else "en"
     try:
-        if target_lang and target_lang["code"] != "en":
-            result = summarize_document_text_multilingual(extracted_text, target_lang["code"])
+        if lang_code != "en" or style == "simple":
+            result = summarize_document_text_multilingual(extracted_text, lang_code, style=style)
         else:
             result = summarize_document_text(extracted_text)
+            result["explanation_style"] = "detailed"
     except GroqConfigurationError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except SummarizationError as exc:
@@ -197,9 +227,10 @@ def summarize_document(
         saved_filename=filename,
         model=str(result["model"]),
         summary=result["summary"],
+        user_id=user_id,
     )
     if db_sync["status"] == "saved":
-        try_update_document_status(filename, "summarized")
+        try_update_document_status(filename, "summarized", user_id=user_id)
 
     return {
         "filename": filename,

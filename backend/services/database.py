@@ -1,14 +1,22 @@
 """MongoDB integration for document metadata, summary history, and user sessions."""
 
+import logging
 from datetime import datetime, timezone
+from threading import Lock
 from typing import Any
 from uuid import uuid4
 
-from pymongo import DESCENDING, MongoClient
+from pymongo import ASCENDING, DESCENDING, MongoClient
 from pymongo.database import Database
-from pymongo.errors import ConfigurationError, PyMongoError
+from pymongo.errors import ConfigurationError, DuplicateKeyError, PyMongoError
 
 from config import get_mongo_db_name, get_mongo_uri, is_placeholder
+
+logger = logging.getLogger(__name__)
+
+
+class DuplicateUserError(Exception):
+    """Raised when registering an email address that already exists."""
 
 
 class DatabaseConfigurationError(Exception):
@@ -19,18 +27,38 @@ class DatabaseConnectionError(Exception):
     """Raised when MongoDB cannot be reached or rejects a database operation."""
 
 
+_mongo_lock = Lock()
+_mongo_client: MongoClient | None = None
+_mongo_client_uri: str | None = None
+_indexes_ensured = False
+
+
 def _utc_now() -> datetime:
     """Return current UTC timestamp."""
     return datetime.now(timezone.utc)
 
 
-def _get_database(*, ping: bool = False) -> tuple[MongoClient, Database]:
-    """Create a MongoClient targeting the configured database with realistic Atlas timeouts.
+def close_mongo_client() -> None:
+    """Safely close the shared pooled MongoClient (called on FastAPI shutdown)."""
+    global _mongo_client, _mongo_client_uri, _indexes_ensured
+    with _mongo_lock:
+        if _mongo_client is not None:
+            try:
+                _mongo_client.close()
+            except Exception:
+                pass
+        _mongo_client = None
+        _mongo_client_uri = None
+        _indexes_ensured = False
 
-    Set ping=True for explicit health checks; regular CRUD operations rely on PyMongo's
-    server selection directly to avoid a redundant round-trip.
-    Never includes the raw connection URI or credentials in error messages.
+
+def _get_database(*, ping: bool = False) -> tuple[MongoClient, Database]:
+    """Return the shared pooled MongoClient targeting the configured database.
+
+    Do NOT call client.close() per request; call close_mongo_client() on shutdown.
+    Set ping=True for explicit health checks. Never includes URI/credentials in errors.
     """
+    global _mongo_client, _mongo_client_uri, _indexes_ensured
     uri = get_mongo_uri()
     if is_placeholder(uri):
         raise DatabaseConfigurationError(
@@ -39,12 +67,29 @@ def _get_database(*, ping: bool = False) -> tuple[MongoClient, Database]:
 
     db_name = get_mongo_db_name()
     try:
-        client: MongoClient = MongoClient(
-            uri,
-            serverSelectionTimeoutMS=5000,
-            connectTimeoutMS=5000,
-            socketTimeoutMS=8000,
-        )
+        with _mongo_lock:
+            if _mongo_client is None or _mongo_client_uri != uri:
+                if _mongo_client is not None:
+                    try:
+                        _mongo_client.close()
+                    except Exception:
+                        pass
+                client: MongoClient = MongoClient(
+                    uri,
+                    maxPoolSize=20,
+                    minPoolSize=1,
+                    maxIdleTimeMS=45000,
+                    serverSelectionTimeoutMS=5000,
+                    connectTimeoutMS=5000,
+                    socketTimeoutMS=8000,
+                    retryWrites=True,
+                )
+                _mongo_client = client
+                _mongo_client_uri = uri
+                _indexes_ensured = False
+            else:
+                client = _mongo_client
+
         if ping:
             client.admin.command("ping")
         return client, client[db_name]
@@ -52,6 +97,71 @@ def _get_database(*, ping: bool = False) -> tuple[MongoClient, Database]:
         raise DatabaseConnectionError(
             "Could not connect to MongoDB. Please verify that MongoDB is running and MONGO_URI in backend/.env is valid."
         ) from exc
+
+
+def ensure_indexes(*, force: bool = False) -> dict[str, str]:
+    """Create all required MongoDB indexes once during startup.
+
+    Safe to call repeatedly; returns status dict without leaking credentials.
+    """
+    global _indexes_ensured
+    with _mongo_lock:
+        if _indexes_ensured and not force:
+            return {"status": "already_ensured"}
+
+    try:
+        _, db = _get_database()
+        db["users"].create_index(
+            [("email_normalized", ASCENDING)], unique=True, name="uniq_email_normalized"
+        )
+        db["users"].create_index(
+            [("user_id", ASCENDING)], unique=True, name="uniq_user_id"
+        )
+        db["documents"].create_index(
+            [("user_id", ASCENDING), ("saved_filename", ASCENDING)],
+            name="idx_docs_user_file",
+        )
+        db["documents"].create_index(
+            [("user_id", ASCENDING), ("uploaded_at", DESCENDING)],
+            name="idx_docs_user_uploaded",
+        )
+        db["summaries"].create_index(
+            [("user_id", ASCENDING), ("saved_filename", ASCENDING), ("created_at", DESCENDING)],
+            name="idx_summaries_user_file_created",
+        )
+        db["summaries"].create_index(
+            [("user_id", ASCENDING), ("created_at", DESCENDING)],
+            name="idx_summaries_user_created",
+        )
+        db["sessions"].create_index(
+            [("user_id", ASCENDING), ("session_id", ASCENDING)],
+            name="idx_sessions_user_id",
+        )
+        db["budget_entries"].create_index(
+            [("user_id", ASCENDING), ("profile_id", ASCENDING), ("created_at", DESCENDING)],
+            name="idx_budget_entries_user_profile",
+        )
+        db["budget_entries"].create_index(
+            [("user_id", ASCENDING), ("entry_id", ASCENDING)],
+            name="idx_budget_entries_user_entry",
+        )
+        db["budget_plans"].create_index(
+            [("user_id", ASCENDING), ("profile_id", ASCENDING)],
+            name="idx_budget_plans_user_profile",
+        )
+        db["chat_messages"].create_index(
+            [("user_id", ASCENDING), ("saved_filename", ASCENDING), ("created_at", DESCENDING)],
+            name="idx_chat_user_file_created",
+        )
+        with _mongo_lock:
+            _indexes_ensured = True
+        return {"status": "ok"}
+    except DatabaseConfigurationError as exc:
+        logger.warning("Skipping MongoDB index creation: %s", exc)
+        return {"status": "not_configured"}
+    except (DatabaseConnectionError, PyMongoError) as exc:
+        logger.warning("Skipping MongoDB index creation: %s", type(exc).__name__)
+        return {"status": "unavailable"}
 
 
 def _serialize_doc(doc: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -79,9 +189,70 @@ def check_database_status() -> dict[str, str]:
         return {"status": "not_configured", "message": str(exc)}
     except DatabaseConnectionError as exc:
         return {"status": "unavailable", "message": str(exc)}
-    finally:
-        if client is not None:
-            client.close()
+
+
+def _user_scope(saved_filename_or_query: dict[str, Any], user_id: str | None) -> dict[str, Any]:
+    """Enforce strict user_id scoping on MongoDB queries when user_id is provided."""
+    query = dict(saved_filename_or_query)
+    if user_id is not None:
+        query["user_id"] = user_id
+    return query
+
+
+def create_user(
+    *,
+    full_name: str,
+    email: str,
+    password_hash: str,
+) -> dict[str, Any]:
+    """Insert a new user record with a unique index on normalized email."""
+    client = None
+    normalized = email.strip().lower()
+    try:
+        _, db = _get_database()
+        if not _indexes_ensured:
+            ensure_indexes()
+        users = db["users"]
+        now = _utc_now()
+        record = {
+            "user_id": uuid4().hex,
+            "full_name": full_name.strip(),
+            "email": normalized,
+            "email_normalized": normalized,
+            "password_hash": password_hash,
+            "is_active": True,
+            "created_at": now,
+            "updated_at": now,
+        }
+        users.insert_one(dict(record))
+        return _serialize_doc(record) or {}
+    except DuplicateKeyError as exc:
+        raise DuplicateUserError("An account with this email already exists.") from exc
+    except PyMongoError as exc:
+        raise DatabaseConnectionError("Failed to create user account in MongoDB.") from exc
+
+
+def get_user_by_email(email: str) -> dict[str, Any] | None:
+    """Fetch a user record (including password_hash for server-side verification) by email."""
+    client = None
+    normalized = (email or "").strip().lower()
+    try:
+        client, db = _get_database()
+        doc = db["users"].find_one({"email_normalized": normalized}, {"_id": 0})
+        return _serialize_doc(doc)
+    except PyMongoError as exc:
+        raise DatabaseConnectionError("Failed to look up user account in MongoDB.") from exc
+
+
+def get_user_by_id(user_id: str) -> dict[str, Any] | None:
+    """Fetch a user record by user_id."""
+    client = None
+    try:
+        client, db = _get_database()
+        doc = db["users"].find_one({"user_id": user_id}, {"_id": 0})
+        return _serialize_doc(doc)
+    except PyMongoError as exc:
+        raise DatabaseConnectionError("Failed to read user account from MongoDB.") from exc
 
 
 def save_document_metadata(
@@ -91,13 +262,14 @@ def save_document_metadata(
     file_type: str,
     file_size_bytes: int,
     processing_status: str = "uploaded",
+    user_id: str | None = None,
 ) -> dict[str, Any]:
-    """Insert or update uploaded document metadata in MongoDB."""
+    """Insert or update uploaded document metadata in MongoDB scoped by user_id."""
     client = None
     try:
         client, db = _get_database()
         now = _utc_now()
-        payload = {
+        payload: dict[str, Any] = {
             "original_filename": original_filename,
             "saved_filename": saved_filename,
             "file_type": file_type,
@@ -106,77 +278,66 @@ def save_document_metadata(
             "uploaded_at": now,
             "updated_at": now,
         }
+        if user_id is not None:
+            payload["user_id"] = user_id
         db["documents"].update_one(
-            {"saved_filename": saved_filename},
+            _user_scope({"saved_filename": saved_filename}, user_id),
             {"$set": payload},
             upsert=True,
         )
         return _serialize_doc(payload) or {}
     except PyMongoError as exc:
         raise DatabaseConnectionError("Failed to save document metadata to MongoDB.") from exc
-    finally:
-        if client is not None:
-            client.close()
 
 
-def update_document_status(saved_filename: str, processing_status: str) -> bool:
-    """Update a document's processing status in MongoDB."""
+def update_document_status(saved_filename: str, processing_status: str, user_id: str | None = None) -> bool:
+    """Update a document's processing status in MongoDB scoped by user_id."""
     client = None
     try:
         client, db = _get_database()
         result = db["documents"].update_one(
-            {"saved_filename": saved_filename},
+            _user_scope({"saved_filename": saved_filename}, user_id),
             {"$set": {"processing_status": processing_status, "updated_at": _utc_now()}},
         )
         return result.matched_count > 0
     except PyMongoError as exc:
         raise DatabaseConnectionError("Failed to update document status in MongoDB.") from exc
-    finally:
-        if client is not None:
-            client.close()
 
 
-def list_document_records() -> list[dict[str, Any]]:
-    """Return all document metadata records ordered by newest upload first."""
+def list_document_records(user_id: str | None = None) -> list[dict[str, Any]]:
+    """Return document metadata records ordered by newest upload first (strictly user-scoped)."""
     client = None
     try:
         client, db = _get_database()
-        cursor = db["documents"].find({}, {"_id": 0}).sort("uploaded_at", DESCENDING)
+        cursor = db["documents"].find(_user_scope({}, user_id), {"_id": 0}).sort("uploaded_at", DESCENDING)
         return [_serialize_doc(doc) for doc in cursor if doc]
     except PyMongoError as exc:
         raise DatabaseConnectionError("Failed to list documents from MongoDB.") from exc
-    finally:
-        if client is not None:
-            client.close()
 
 
-def get_document_record(saved_filename: str) -> dict[str, Any] | None:
-    """Fetch metadata for one uploaded document from MongoDB."""
+def get_document_record(saved_filename: str, user_id: str | None = None) -> dict[str, Any] | None:
+    """Fetch metadata for one uploaded document scoped by user_id."""
     client = None
     try:
         client, db = _get_database()
-        doc = db["documents"].find_one({"saved_filename": saved_filename}, {"_id": 0})
+        doc = db["documents"].find_one(_user_scope({"saved_filename": saved_filename}, user_id), {"_id": 0})
         return _serialize_doc(doc)
     except PyMongoError as exc:
         raise DatabaseConnectionError("Failed to read document metadata from MongoDB.") from exc
-    finally:
-        if client is not None:
-            client.close()
 
 
-def delete_document_record(saved_filename: str) -> bool:
-    """Delete a document metadata record and its summaries from MongoDB."""
+def delete_document_record(saved_filename: str, user_id: str | None = None) -> bool:
+    """Delete a document metadata record, its summaries, and its chat history scoped by user_id."""
     client = None
     try:
         client, db = _get_database()
-        result = db["documents"].delete_one({"saved_filename": saved_filename})
-        db["summaries"].delete_many({"saved_filename": saved_filename})
+        doc_filter = _user_scope({"saved_filename": saved_filename}, user_id)
+        result = db["documents"].delete_one(doc_filter)
+        db["summaries"].delete_many(doc_filter)
+        db["chat_messages"].delete_many(doc_filter)
         return result.deleted_count > 0
     except PyMongoError as exc:
         raise DatabaseConnectionError("Failed to delete document record from MongoDB.") from exc
-    finally:
-        if client is not None:
-            client.close()
 
 
 def save_summary_record(
@@ -184,83 +345,77 @@ def save_summary_record(
     saved_filename: str,
     model: str,
     summary: dict[str, Any],
+    user_id: str | None = None,
 ) -> dict[str, Any]:
-    """Save a generated summary into MongoDB summary history."""
+    """Save a generated summary into MongoDB summary history scoped by user_id."""
     client = None
     try:
         client, db = _get_database()
-        record = {
+        record: dict[str, Any] = {
             "summary_id": uuid4().hex,
             "saved_filename": saved_filename,
             "model": model,
             "summary": summary,
             "created_at": _utc_now(),
         }
+        if user_id is not None:
+            record["user_id"] = user_id
         db["summaries"].insert_one(dict(record))
         return _serialize_doc(record) or {}
     except PyMongoError as exc:
         raise DatabaseConnectionError("Failed to save summary history to MongoDB.") from exc
-    finally:
-        if client is not None:
-            client.close()
 
 
-def get_summary_history(saved_filename: str) -> list[dict[str, Any]]:
-    """Retrieve past summaries for a document ordered newest first."""
+def get_summary_history(saved_filename: str, user_id: str | None = None) -> list[dict[str, Any]]:
+    """Retrieve past summaries for a document ordered newest first scoped by user_id."""
     client = None
     try:
         client, db = _get_database()
         cursor = (
             db["summaries"]
-            .find({"saved_filename": saved_filename}, {"_id": 0})
+            .find(_user_scope({"saved_filename": saved_filename}, user_id), {"_id": 0})
             .sort("created_at", DESCENDING)
         )
         return [_serialize_doc(doc) for doc in cursor if doc]
     except PyMongoError as exc:
         raise DatabaseConnectionError("Failed to fetch summary history from MongoDB.") from exc
-    finally:
-        if client is not None:
-            client.close()
 
 
 def create_session(
     *,
     label: str | None = None,
     document_filenames: list[str] | None = None,
+    user_id: str | None = None,
 ) -> dict[str, Any]:
-    """Create a user session record in MongoDB."""
+    """Create a user session record in MongoDB scoped by user_id."""
     client = None
     try:
         client, db = _get_database()
         now = _utc_now()
-        session = {
+        session: dict[str, Any] = {
             "session_id": uuid4().hex,
             "label": (label or "Personal Finance Session").strip(),
             "document_filenames": list(document_filenames or []),
             "created_at": now,
             "updated_at": now,
         }
+        if user_id is not None:
+            session["user_id"] = user_id
         db["sessions"].insert_one(dict(session))
         return _serialize_doc(session) or {}
     except PyMongoError as exc:
         raise DatabaseConnectionError("Failed to create session in MongoDB.") from exc
-    finally:
-        if client is not None:
-            client.close()
 
 
-def get_session(session_id: str) -> dict[str, Any] | None:
-    """Fetch a user session record by session_id."""
+def get_session(session_id: str, user_id: str | None = None) -> dict[str, Any] | None:
+    """Fetch a user session record by session_id scoped by user_id."""
     client = None
     try:
         client, db = _get_database()
-        doc = db["sessions"].find_one({"session_id": session_id}, {"_id": 0})
+        doc = db["sessions"].find_one(_user_scope({"session_id": session_id}, user_id), {"_id": 0})
         return _serialize_doc(doc)
     except PyMongoError as exc:
         raise DatabaseConnectionError("Failed to retrieve session from MongoDB.") from exc
-    finally:
-        if client is not None:
-            client.close()
 
 
 def try_sync_document_metadata(**kwargs: Any) -> dict[str, str]:
@@ -274,10 +429,14 @@ def try_sync_document_metadata(**kwargs: Any) -> dict[str, str]:
         return {"status": "connection_error", "message": str(exc)}
 
 
-def try_update_document_status(saved_filename: str, processing_status: str) -> dict[str, str]:
+def try_update_document_status(
+    saved_filename: str,
+    processing_status: str,
+    user_id: str | None = None,
+) -> dict[str, str]:
     """Best-effort status update that honestly reports failures."""
     try:
-        update_document_status(saved_filename, processing_status)
+        update_document_status(saved_filename, processing_status, user_id=user_id)
         return {"status": "updated", "message": "Document status updated in MongoDB."}
     except DatabaseConfigurationError as exc:
         return {"status": "not_configured", "message": str(exc)}
@@ -290,10 +449,16 @@ def try_save_summary_record(
     saved_filename: str,
     model: str,
     summary: dict[str, Any],
+    user_id: str | None = None,
 ) -> dict[str, str]:
     """Best-effort summary history save that honestly reports failures."""
     try:
-        record = save_summary_record(saved_filename=saved_filename, model=model, summary=summary)
+        record = save_summary_record(
+            saved_filename=saved_filename,
+            model=model,
+            summary=summary,
+            user_id=user_id,
+        )
         return {
             "status": "saved",
             "message": "Summary saved to MongoDB history.",
@@ -324,96 +489,84 @@ def save_budget_entry(entry: dict[str, Any]) -> dict[str, Any]:
         return _serialize_doc(record) or {}
     except PyMongoError as exc:
         raise DatabaseConnectionError("Failed to save budget entry to MongoDB.") from exc
-    finally:
-        if client is not None:
-            client.close()
 
 
-def list_budget_entries(profile_id: str = "default") -> list[dict[str, Any]]:
-    """Return all budget entries for a profile ordered newest first."""
+def list_budget_entries(profile_id: str = "default", user_id: str | None = None) -> list[dict[str, Any]]:
+    """Return all budget entries for a profile strictly scoped by user_id."""
     client = None
     try:
         client, db = _get_database()
         cursor = (
             db["budget_entries"]
-            .find({"profile_id": profile_id}, {"_id": 0})
+            .find(_user_scope({"profile_id": profile_id}, user_id), {"_id": 0})
             .sort("created_at", DESCENDING)
         )
         return [_serialize_doc(doc) for doc in cursor if doc]
     except PyMongoError as exc:
         raise DatabaseConnectionError("Failed to list budget entries from MongoDB.") from exc
-    finally:
-        if client is not None:
-            client.close()
 
 
-def update_budget_entry(entry_id: str, updates: dict[str, Any]) -> dict[str, Any] | None:
-    """Update a budget entry and return the updated record."""
+def update_budget_entry(entry_id: str, updates: dict[str, Any], user_id: str | None = None) -> dict[str, Any] | None:
+    """Update a budget entry scoped by user_id and return the updated record."""
     client = None
     try:
         client, db = _get_database()
-        clean_updates = {k: v for k, v in updates.items() if v is not None}
+        filt = _user_scope({"entry_id": entry_id}, user_id)
+        clean_updates = {k: v for k, v in updates.items() if v is not None and k != "user_id"}
         clean_updates["updated_at"] = _utc_now()
-        db["budget_entries"].update_one({"entry_id": entry_id}, {"$set": clean_updates})
-        doc = db["budget_entries"].find_one({"entry_id": entry_id}, {"_id": 0})
+        result = db["budget_entries"].update_one(filt, {"$set": clean_updates})
+        if result.matched_count == 0:
+            return None
+        doc = db["budget_entries"].find_one(filt, {"_id": 0})
         return _serialize_doc(doc)
     except PyMongoError as exc:
         raise DatabaseConnectionError("Failed to update budget entry in MongoDB.") from exc
-    finally:
-        if client is not None:
-            client.close()
 
 
-def delete_budget_entry(entry_id: str) -> bool:
-    """Delete a budget entry by entry_id."""
+def delete_budget_entry(entry_id: str, user_id: str | None = None) -> bool:
+    """Delete a budget entry scoped by user_id."""
     client = None
     try:
         client, db = _get_database()
-        result = db["budget_entries"].delete_one({"entry_id": entry_id})
+        result = db["budget_entries"].delete_one(_user_scope({"entry_id": entry_id}, user_id))
         return result.deleted_count > 0
     except PyMongoError as exc:
         raise DatabaseConnectionError("Failed to delete budget entry from MongoDB.") from exc
-    finally:
-        if client is not None:
-            client.close()
 
 
-def upsert_budget_plan(profile_id: str, plan_data: dict[str, Any]) -> dict[str, Any]:
-    """Save or update planned monthly budget targets for a profile."""
+def upsert_budget_plan(profile_id: str, plan_data: dict[str, Any], user_id: str | None = None) -> dict[str, Any]:
+    """Save or update planned monthly budget targets scoped by user_id."""
     client = None
     try:
         client, db = _get_database()
-        payload = {
+        filt = _user_scope({"profile_id": profile_id}, user_id)
+        payload: dict[str, Any] = {
             **plan_data,
             "profile_id": profile_id,
             "updated_at": _utc_now(),
         }
+        if user_id is not None:
+            payload["user_id"] = user_id
         db["budget_plans"].update_one(
-            {"profile_id": profile_id},
+            filt,
             {"$set": payload, "$setOnInsert": {"created_at": _utc_now()}},
             upsert=True,
         )
-        doc = db["budget_plans"].find_one({"profile_id": profile_id}, {"_id": 0})
+        doc = db["budget_plans"].find_one(filt, {"_id": 0})
         return _serialize_doc(doc) or {}
     except PyMongoError as exc:
         raise DatabaseConnectionError("Failed to save budget plan to MongoDB.") from exc
-    finally:
-        if client is not None:
-            client.close()
 
 
-def get_budget_plan(profile_id: str = "default") -> dict[str, Any] | None:
-    """Fetch planned monthly budget targets for a profile."""
+def get_budget_plan(profile_id: str = "default", user_id: str | None = None) -> dict[str, Any] | None:
+    """Fetch planned monthly budget targets strictly scoped by user_id."""
     client = None
     try:
         client, db = _get_database()
-        doc = db["budget_plans"].find_one({"profile_id": profile_id}, {"_id": 0})
+        doc = db["budget_plans"].find_one(_user_scope({"profile_id": profile_id}, user_id), {"_id": 0})
         return _serialize_doc(doc)
     except PyMongoError as exc:
         raise DatabaseConnectionError("Failed to load budget plan from MongoDB.") from exc
-    finally:
-        if client is not None:
-            client.close()
 
 
 def save_chat_message(
@@ -424,12 +577,13 @@ def save_chat_message(
     language_code: str,
     answer_found: bool,
     sources: list[dict[str, Any]],
+    user_id: str | None = None,
 ) -> dict[str, Any]:
-    """Persist a Q&A turn for a document in MongoDB."""
+    """Persist a Q&A turn for a document in MongoDB scoped by user_id."""
     client = None
     try:
         client, db = _get_database()
-        record = {
+        record: dict[str, Any] = {
             "message_id": uuid4().hex,
             "saved_filename": saved_filename,
             "question": question,
@@ -439,23 +593,22 @@ def save_chat_message(
             "sources": sources,
             "created_at": _utc_now(),
         }
+        if user_id is not None:
+            record["user_id"] = user_id
         db["chat_messages"].insert_one(dict(record))
         return _serialize_doc(record) or {}
     except PyMongoError as exc:
         raise DatabaseConnectionError("Failed to save chat message to MongoDB.") from exc
-    finally:
-        if client is not None:
-            client.close()
 
 
-def list_chat_messages(saved_filename: str, limit: int = 50) -> list[dict[str, Any]]:
-    """Retrieve recent Q&A messages for a document ordered oldest to newest."""
+def list_chat_messages(saved_filename: str, limit: int = 50, user_id: str | None = None) -> list[dict[str, Any]]:
+    """Retrieve recent Q&A messages for a document ordered oldest to newest scoped by user_id."""
     client = None
     try:
         client, db = _get_database()
         cursor = (
             db["chat_messages"]
-            .find({"saved_filename": saved_filename}, {"_id": 0})
+            .find(_user_scope({"saved_filename": saved_filename}, user_id), {"_id": 0})
             .sort("created_at", DESCENDING)
             .limit(max(1, min(limit, 200)))
         )
@@ -464,9 +617,6 @@ def list_chat_messages(saved_filename: str, limit: int = 50) -> list[dict[str, A
         return items
     except PyMongoError as exc:
         raise DatabaseConnectionError("Failed to fetch chat history from MongoDB.") from exc
-    finally:
-        if client is not None:
-            client.close()
 
 
 def try_save_chat_message(**kwargs: Any) -> dict[str, str]:
@@ -480,20 +630,28 @@ def try_save_chat_message(**kwargs: Any) -> dict[str, str]:
         return {"status": "connection_error", "message": str(exc)}
 
 
-def list_recent_summaries(limit: int = 10) -> list[dict[str, Any]]:
-    """Return recent document summary records across all documents."""
+def clear_chat_messages(saved_filename: str, user_id: str | None = None) -> int:
+    """Delete persisted Q&A chat messages for a single document scoped by user_id."""
+    client = None
+    try:
+        client, db = _get_database()
+        result = db["chat_messages"].delete_many(_user_scope({"saved_filename": saved_filename}, user_id))
+        return int(result.deleted_count)
+    except PyMongoError as exc:
+        raise DatabaseConnectionError("Failed to clear chat history from MongoDB.") from exc
+
+
+def list_recent_summaries(limit: int = 10, user_id: str | None = None) -> list[dict[str, Any]]:
+    """Return recent document summary records scoped by user_id."""
     client = None
     try:
         client, db = _get_database()
         cursor = (
             db["summaries"]
-            .find({}, {"_id": 0})
+            .find(_user_scope({}, user_id), {"_id": 0})
             .sort("created_at", DESCENDING)
             .limit(max(1, min(limit, 50)))
         )
         return [_serialize_doc(doc) for doc in cursor if doc]
     except PyMongoError as exc:
         raise DatabaseConnectionError("Failed to fetch recent summaries from MongoDB.") from exc
-    finally:
-        if client is not None:
-            client.close()

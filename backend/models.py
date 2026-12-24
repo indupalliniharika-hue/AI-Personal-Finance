@@ -65,6 +65,22 @@ class TTSRequest(BaseModel):
     override_label: str | None = Field(default=None, max_length=120, description="Optional label for override_text section.")
 
 
+class TTSSynthesizeRequest(BaseModel):
+    """Request body for synthesizing real MP3 speech audio in the selected language."""
+
+    text: str = Field(..., min_length=1, max_length=15000, description="Text to synthesize into speech.")
+    language: str = Field(default="en", min_length=2, max_length=40, description="Language code (e.g. 'te', 'hi', 'en').")
+    speed: float = Field(default=1.0, ge=0.5, le=2.0, description="Speech playback rate multiplier.")
+    voice: str | None = Field(default=None, max_length=80, description="Optional verified voice override for this language.")
+
+
+class TTSExplanationSegmentsRequest(BaseModel):
+    """Request body for turning a structured summary into ordered spoken explanation sections."""
+
+    summary: dict = Field(..., description="Structured summary object returned by POST /summarize/{filename}.")
+    language: str = Field(default="en", min_length=2, max_length=40, description="Language code of the summary.")
+
+
 BUDGET_CATEGORIES = (
     "Housing",
     "Food",
@@ -133,4 +149,31 @@ class HealthScoreRequest(BaseModel):
     )
     recurring_payment_count: int | None = Field(default=None, ge=0)
     has_ambiguous_items: bool = Field(default=False)
+
+
+class UserRegisterRequest(BaseModel):
+    """Request body for new user registration."""
+
+    full_name: str = Field(..., min_length=2, max_length=120, description="User's full name.")
+    email: str = Field(..., min_length=5, max_length=254, description="User's email address.")
+    password: str = Field(..., min_length=8, max_length=128, description="Password meeting security policy.")
+    confirm_password: str = Field(..., min_length=8, max_length=128, description="Must match password.")
+
+
+class UserLoginRequest(BaseModel):
+    """Request body for user login."""
+
+    email: str = Field(..., min_length=5, max_length=254, description="Registered email address.")
+    password: str = Field(..., min_length=1, max_length=128, description="User's password.")
+
+
+class UserPublicResponse(BaseModel):
+    """Public user profile returned to the client (never includes password_hash)."""
+
+    user_id: str
+    full_name: str
+    email: str
+    is_active: bool = True
+    created_at: str | None = None
+    updated_at: str | None = None
 

@@ -1,0 +1,145 @@
+"""Tests for production-readiness fixes: CORS, cookie deletion, MongoDB pooling, indexes, and frontend prod config."""
+
+import json
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+from fastapi import Response
+
+import config
+from routers import language as language_router
+from services import auth_service, database
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+FRONTEND_DIR = PROJECT_ROOT / "frontend"
+
+
+def test_allowed_origins_env_parsing(monkeypatch):
+    monkeypatch.delenv("ALLOWED_ORIGINS", raising=False)
+    defaults = config.get_allowed_origins()
+    assert "http://localhost:5173" in defaults
+
+    monkeypatch.setenv("ALLOWED_ORIGINS", "https://app.example.com/, https://staging.example.com, *")
+    parsed = config.get_allowed_origins()
+    assert parsed == ["https://app.example.com", "https://staging.example.com"]
+    assert "*" not in parsed
+
+    # Wildcard-only value falls back safely because credentials require explicit origins
+    monkeypatch.setenv("ALLOWED_ORIGINS", "*")
+    assert config.get_allowed_origins() == list(config.DEFAULT_ALLOWED_ORIGINS)
+
+
+def test_clear_auth_cookies_uses_matching_security_attributes(monkeypatch):
+    monkeypatch.setenv("COOKIE_SECURE", "true")
+    monkeypatch.setenv("COOKIE_SAMESITE", "none")
+
+    resp = Response()
+    auth_service.clear_auth_cookies(resp)
+    headers = resp.headers.getlist("set-cookie")
+    assert len(headers) == 2
+
+    access_hdr = next(h for h in headers if h.startswith(f"{auth_service.ACCESS_COOKIE_NAME}="))
+    csrf_hdr = next(h for h in headers if h.startswith(f"{auth_service.CSRF_COOKIE_NAME}="))
+
+    assert "Secure" in access_hdr
+    assert "HttpOnly" in access_hdr
+    assert "SameSite=none" in access_hdr
+    assert "Max-Age=0" in access_hdr
+
+    assert "Secure" in csrf_hdr
+    assert "SameSite=none" in csrf_hdr
+    assert "Max-Age=0" in csrf_hdr
+    assert "HttpOnly" not in csrf_hdr
+
+
+def test_mongodb_singleton_pool_and_shutdown_cleanup(monkeypatch):
+    database.close_mongo_client()
+    fake_uri = "mongodb://test_user:test_pass@127.0.0.1:27017/testdb"
+    monkeypatch.setenv("MONGO_URI", fake_uri)
+    monkeypatch.setenv("MONGO_DB_NAME", "testdb")
+
+    mock_client = MagicMock()
+    mock_client.__getitem__.return_value = MagicMock()
+
+    with patch.object(database, "MongoClient", return_value=mock_client) as mock_ctor:
+        c1, _ = database._get_database()
+        c2, _ = database._get_database()
+        assert c1 is c2
+        assert mock_ctor.call_count == 1
+        _, kwargs = mock_ctor.call_args
+        assert kwargs["maxPoolSize"] == 20
+        assert kwargs["minPoolSize"] == 1
+        assert kwargs["retryWrites"] is True
+
+        # Per-request helpers must NOT close the shared pooled client
+        database.get_user_by_id("nonexistent")
+        mock_client.close.assert_not_called()
+
+        # Shutdown closes the shared client exactly once
+        database.close_mongo_client()
+        mock_client.close.assert_called_once()
+
+
+def test_mongodb_ensure_indexes_runs_once_and_handles_unconfigured(monkeypatch):
+    database.close_mongo_client()
+    monkeypatch.setenv("MONGO_URI", "your_mongodb_uri_here")
+    assert database.ensure_indexes()["status"] == "not_configured"
+
+    monkeypatch.setenv("MONGO_URI", "mongodb://test_user:test_pass@127.0.0.1:27017/testdb")
+    mock_collections = {}
+
+    def get_collection(name):
+        if name not in mock_collections:
+            mock_collections[name] = MagicMock()
+        return mock_collections[name]
+
+    mock_db = MagicMock()
+    mock_db.__getitem__.side_effect = get_collection
+    mock_client = MagicMock()
+    mock_client.__getitem__.return_value = mock_db
+
+    try:
+        with patch.object(database, "MongoClient", return_value=mock_client):
+            res1 = database.ensure_indexes()
+            assert res1["status"] == "ok"
+            for expected_coll in (
+                "users",
+                "documents",
+                "summaries",
+                "sessions",
+                "budget_entries",
+                "budget_plans",
+                "chat_messages",
+            ):
+                assert expected_coll in mock_collections
+                assert mock_collections[expected_coll].create_index.called
+
+            # Second call is a no-op
+            calls_before = mock_collections["users"].create_index.call_count
+            res2 = database.ensure_indexes()
+            assert res2["status"] == "already_ensured"
+            assert mock_collections["users"].create_index.call_count == calls_before
+    finally:
+        database.close_mongo_client()
+
+
+def test_storage_dir_env_override_and_unused_helper_removed(monkeypatch, tmp_path):
+    custom = tmp_path / "persistent_uploads"
+    monkeypatch.setenv("UPLOAD_DIR", str(custom))
+    assert config._resolve_storage_dir("UPLOAD_DIR", tmp_path / "fallback") == custom.resolve()
+
+    assert not hasattr(language_router, "_extract_pages_or_http_error")
+
+
+def test_frontend_production_api_and_vercel_config():
+    client_js = (FRONTEND_DIR / "src" / "api" / "client.js").read_text(encoding="utf-8")
+    assert "http://127.0.0.1:8000" not in client_js
+    assert '"/api"' in client_js
+
+    dashboard_jsx = (FRONTEND_DIR / "src" / "pages" / "DashboardPage.jsx").read_text(encoding="utf-8")
+    assert "uvicorn main:app" not in dashboard_jsx
+
+    vercel_cfg = json.loads((FRONTEND_DIR / "vercel.json").read_text(encoding="utf-8"))
+    rewrites = vercel_cfg.get("rewrites", [])
+    assert any(r.get("source") == "/api/:path*" for r in rewrites)
+    assert any(r.get("destination") == "/index.html" for r in rewrites)

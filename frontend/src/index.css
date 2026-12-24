@@ -5,28 +5,114 @@
 @layer base {
   html {
     scroll-behavior: smooth;
+    font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   }
 
   :focus-visible {
-    outline: 2px solid #2e5da8;
+    outline: 2px solid #0d9488;
     outline-offset: 2px;
   }
 }
 
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
 .skip-link {
   position: absolute;
-  top: -48px;
+  top: -56px;
   left: 12px;
   z-index: 100;
-  background: #1c407a;
+  background: #0b1f3a;
   color: #fff;
   padding: 8px 14px;
-  border-radius: 6px;
+  border-radius: 8px;
   font-weight: 600;
+  transition: top 0.15s ease;
 }
 
 .skip-link:focus {
   top: 12px;
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-in {
+  animation: fadeIn 0.22s ease-out;
+}
+
+@keyframes floatY {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-8px);
+  }
+}
+
+@keyframes floatYAlt {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(7px);
+  }
+}
+
+@keyframes waveBar {
+  0%, 100% {
+    transform: scaleY(0.4);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.animate-float {
+  animation: floatY 5.5s ease-in-out infinite;
+}
+
+.animate-float-delayed {
+  animation: floatYAlt 6.5s ease-in-out 0.8s infinite;
+}
+
+.animate-wave-bar {
+  transform-origin: center;
+  animation: waveBar 1.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-float,
+  .animate-float-delayed,
+  .animate-wave-bar,
+  .animate-fade-in {
+    animation: none !important;
+  }
+}
+
+/* Subtle custom scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
 }
 
 @media print {

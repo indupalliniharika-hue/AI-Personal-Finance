@@ -1,0 +1,26 @@
+# Secrets and local environment files
+.env
+.env.*
+!.env.example
+
+# Virtual environments & Python caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Runtime user data & vector indexes (mounted via persistent disk in production)
+uploads/
+vector_store/
+
+# Tests & local archives
+tests/
+*.zip
+*.zip.*
+*.tar.gz
+*.log
+.git/
+.gitignore
+Dockerfile
+.dockerignore

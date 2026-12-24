@@ -45,19 +45,29 @@ class RAGServiceError(Exception):
         self.status_code = status_code
 
 
-def _get_index_dir(saved_filename: str) -> Path:
-    """Return a safe directory path inside backend/vector_store for one document."""
+def _get_index_dir(saved_filename: str, user_id: str | None = None) -> Path:
+    """Return a safe directory path inside backend/vector_store scoped by user_id when provided."""
     safe_name = Path(saved_filename).name.replace(".", "_")
     base = VECTOR_STORE_DIR.resolve()
+    if user_id is not None:
+        safe_uid = (user_id or "").strip()
+        if not safe_uid or not safe_uid.replace("-", "").replace("_", "").isalnum():
+            raise RAGServiceError("Invalid user vector store identifier.", status_code=400)
+        user_root = (base / "users" / safe_uid).resolve()
+        target = (user_root / safe_name).resolve()
+        if not target.is_relative_to(user_root) or target.parent != user_root:
+            raise RAGServiceError("Invalid vector store path.", status_code=400)
+        return target
+
     target = (base / safe_name).resolve()
     if not target.is_relative_to(base) or target.parent != base:
         raise RAGServiceError("Invalid vector store path.", status_code=400)
     return target
 
 
-def delete_vector_index(saved_filename: str) -> bool:
+def delete_vector_index(saved_filename: str, user_id: str | None = None) -> bool:
     """Remove stored FAISS index and chunk metadata for a deleted document."""
-    index_dir = _get_index_dir(saved_filename)
+    index_dir = _get_index_dir(saved_filename, user_id=user_id)
     if index_dir.exists() and index_dir.is_dir():
         shutil.rmtree(index_dir, ignore_errors=True)
         return True
@@ -192,13 +202,15 @@ def build_or_load_index(
     saved_filename: str,
     pages: list[dict[str, Any]],
     source_mtime: float,
+    *,
+    user_id: str | None = None,
 ) -> tuple[faiss.Index, list[dict[str, Any]]]:
-    """Build or load a persisted FAISS cosine-similarity index for a document.
+    """Build or load a persisted FAISS cosine-similarity index scoped to user_id.
 
     Uses both embedding model name and a SHA-256 content hash so identical documents
     are never redundantly re-indexed, while modified documents rebuild cleanly.
     """
-    index_dir = _get_index_dir(saved_filename)
+    index_dir = _get_index_dir(saved_filename, user_id=user_id)
     index_path = index_dir / "index.faiss"
     chunks_path = index_dir / "chunks.json"
     content_hash = _compute_content_hash(pages)
@@ -258,9 +270,11 @@ def retrieve_relevant_chunks(
     source_mtime: float,
     question: str,
     top_k: int = 4,
+    *,
+    user_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """Retrieve the top-k most relevant document chunks for a question."""
-    index, chunks = build_or_load_index(saved_filename, pages, source_mtime)
+    index, chunks = build_or_load_index(saved_filename, pages, source_mtime, user_id=user_id)
     if index.ntotal == 0 or not chunks:
         return []
 
@@ -290,6 +304,8 @@ def retrieve_relevant_chunks_multi(
     documents: list[dict[str, Any]],
     question: str,
     top_k: int = 4,
+    *,
+    user_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """Retrieve and merge the top-k most relevant chunks across multiple documents.
 
@@ -305,7 +321,7 @@ def retrieve_relevant_chunks_multi(
         saved_filename = str(doc["saved_filename"])
         pages = doc["pages"]
         source_mtime = float(doc["source_mtime"])
-        index, chunks = build_or_load_index(saved_filename, pages, source_mtime)
+        index, chunks = build_or_load_index(saved_filename, pages, source_mtime, user_id=user_id)
         if index.ntotal == 0 or not chunks:
             continue
 
@@ -427,6 +443,8 @@ def answer_question(
     question: str,
     top_k: int = 4,
     response_language: str | None = None,
+    *,
+    user_id: str | None = None,
 ) -> dict[str, Any]:
     """Answer a question strictly from retrieved document chunks using Groq."""
     search_query, query_translated = translate_query_to_english(question)
@@ -436,6 +454,7 @@ def answer_question(
         source_mtime=source_mtime,
         question=search_query,
         top_k=top_k,
+        user_id=user_id,
     )
     return _generate_grounded_answer(
         question,
@@ -452,6 +471,8 @@ def answer_question_multi(
     question: str,
     top_k: int = 4,
     response_language: str | None = None,
+    *,
+    user_id: str | None = None,
 ) -> dict[str, Any]:
     """Answer a question across multiple uploaded documents using FAISS + Groq."""
     search_query, query_translated = translate_query_to_english(question)
@@ -459,6 +480,7 @@ def answer_question_multi(
         documents=documents,
         question=search_query,
         top_k=top_k,
+        user_id=user_id,
     )
     result = _generate_grounded_answer(
         question,
