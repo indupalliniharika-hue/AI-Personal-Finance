@@ -143,3 +143,63 @@ def test_frontend_production_api_and_vercel_config():
     rewrites = vercel_cfg.get("rewrites", [])
     assert any(r.get("source") == "/api/:path*" for r in rewrites)
     assert any(r.get("destination") == "/index.html" for r in rewrites)
+
+
+def test_jwt_and_mongo_safe_diagnostics_never_leak_secrets(monkeypatch, caplog):
+    # 1. Missing JWT_SECRET_KEY
+    monkeypatch.delenv("JWT_SECRET_KEY", raising=False)
+    st = config.get_jwt_config_status()
+    assert st == {
+        "present": False,
+        "length_ok": False,
+        "is_placeholder": False,
+        "has_wrapping_quotes": False,
+        "configured": False,
+    }
+
+    # 2. Too-short JWT_SECRET_KEY
+    monkeypatch.setenv("JWT_SECRET_KEY", "short_secret_value")
+    st_short = config.get_jwt_config_status()
+    assert st_short["present"] is True
+    assert st_short["length_ok"] is False
+    assert st_short["configured"] is False
+    assert "short_secret_value" not in str(st_short)
+
+    # 3. Valid secret with accidental wrapping quotes still flagged accurately
+    monkeypatch.setenv("JWT_SECRET_KEY", '"' + ("a" * 40) + '"')
+    st_quotes = config.get_jwt_config_status()
+    assert st_quotes["has_wrapping_quotes"] is True
+    assert st_quotes["configured"] is True
+
+    # 4. Placeholder token rejected
+    monkeypatch.setenv("JWT_SECRET_KEY", "your-secret-placeholder-12345678901234567890")
+    assert config.get_jwt_config_status()["is_placeholder"] is True
+    assert config.get_jwt_config_status()["configured"] is False
+
+    # 5. MongoDB error classification & safe logging (no URI/credentials leaked)
+    from pymongo.errors import ConfigurationError, OperationFailure, ServerSelectionTimeoutError
+
+    assert database._classify_mongo_error(ServerSelectionTimeoutError("timed out")) == "timeout_or_network_blocked"
+    assert database._classify_mongo_error(OperationFailure("bad auth")) == "authentication_or_permission_failed"
+    assert database._classify_mongo_error(ConfigurationError("DNS query failed for srv")) == "dns_resolution_error"
+    assert database._classify_mongo_error(ConfigurationError("Invalid URI")) == "uri_configuration_error"
+
+    database.close_mongo_client()
+    secret_uri = "mongodb+srv://super_secret_user:super_secret_pass@cluster0.example.mongodb.net/mydb"
+    monkeypatch.setenv("MONGO_URI", secret_uri)
+    with patch.object(
+        database,
+        "MongoClient",
+        side_effect=ServerSelectionTimeoutError(f"failed {secret_uri}"),
+    ):
+        with caplog.at_level("WARNING"):
+            res = database.check_database_status()
+    assert res["status"] == "unavailable"
+    assert res["error_code"] == "timeout_or_network_blocked"
+    assert "super_secret_user" not in str(res)
+    assert "super_secret_pass" not in str(res)
+    assert "super_secret_user" not in caplog.text
+    assert "super_secret_pass" not in caplog.text
+    assert "scheme=mongodb+srv" in caplog.text
+    database.close_mongo_client()
+

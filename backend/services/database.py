@@ -8,7 +8,15 @@ from uuid import uuid4
 
 from pymongo import ASCENDING, DESCENDING, MongoClient
 from pymongo.database import Database
-from pymongo.errors import ConfigurationError, DuplicateKeyError, PyMongoError
+from pymongo.errors import (
+    ConfigurationError,
+    ConnectionFailure,
+    DuplicateKeyError,
+    NetworkTimeout,
+    OperationFailure,
+    PyMongoError,
+    ServerSelectionTimeoutError,
+)
 
 from config import get_mongo_db_name, get_mongo_uri, is_placeholder
 
@@ -25,6 +33,51 @@ class DatabaseConfigurationError(Exception):
 
 class DatabaseConnectionError(Exception):
     """Raised when MongoDB cannot be reached or rejects a database operation."""
+
+    def __init__(self, message: str, *, error_code: str = "connection_error"):
+        super().__init__(message)
+        self.error_code = error_code
+
+
+def _uri_format_flags(uri: str) -> dict[str, Any]:
+    """Return safe structural diagnostics for MONGO_URI without exposing any URI contents."""
+    cleaned = (uri or "").strip()
+    has_quotes = len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in {'"', "'"}
+    has_env_prefix = cleaned.upper().startswith("MONGO_URI=")
+    unquoted = cleaned[1:-1].strip() if has_quotes else cleaned
+    if unquoted.startswith("mongodb+srv://"):
+        scheme = "mongodb+srv"
+    elif unquoted.startswith("mongodb://"):
+        scheme = "mongodb"
+    else:
+        scheme = "invalid"
+    return {
+        "scheme": scheme,
+        "has_wrapping_quotes": has_quotes,
+        "has_env_prefix": has_env_prefix,
+    }
+
+
+def _classify_mongo_error(exc: Exception) -> str:
+    """Classify a PyMongo exception into a safe, non-secret diagnostic code."""
+    msg = str(exc).lower()
+    if isinstance(exc, ServerSelectionTimeoutError) or isinstance(exc, NetworkTimeout):
+        if "ssl" in msg or "tls" in msg or "certificate" in msg:
+            return "tls_handshake_error"
+        return "timeout_or_network_blocked"
+    if isinstance(exc, OperationFailure):
+        return "authentication_or_permission_failed"
+    if isinstance(exc, ConfigurationError):
+        if "dns" in msg or "nameserver" in msg or "resolution" in msg or "srv" in msg:
+            return "dns_resolution_error"
+        return "uri_configuration_error"
+    if isinstance(exc, ConnectionFailure):
+        if "ssl" in msg or "tls" in msg or "certificate" in msg:
+            return "tls_handshake_error"
+        if "timed out" in msg or "timeout" in msg:
+            return "timeout_or_network_blocked"
+        return "connection_error"
+    return "connection_error"
 
 
 _mongo_lock = Lock()
@@ -94,8 +147,22 @@ def _get_database(*, ping: bool = False) -> tuple[MongoClient, Database]:
             client.admin.command("ping")
         return client, client[db_name]
     except (ConfigurationError, PyMongoError) as exc:
+        error_code = _classify_mongo_error(exc)
+        flags = _uri_format_flags(uri)
+        # Safe log: NEVER logs raw URI, credentials, hostnames, or exception message text
+        logger.warning(
+            "MongoDB connection failed: error_type=%s error_code=%s scheme=%s "
+            "has_wrapping_quotes=%s has_env_prefix=%s db_name=%s",
+            type(exc).__name__,
+            error_code,
+            flags["scheme"],
+            flags["has_wrapping_quotes"],
+            flags["has_env_prefix"],
+            db_name,
+        )
         raise DatabaseConnectionError(
-            "Could not connect to MongoDB. Please verify that MongoDB is running and MONGO_URI in backend/.env is valid."
+            "Could not connect to MongoDB. Please verify that MongoDB is running and MONGO_URI in backend/.env is valid.",
+            error_code=error_code,
         ) from exc
 
 
@@ -181,14 +248,17 @@ def _serialize_doc(doc: dict[str, Any] | None) -> dict[str, Any] | None:
 
 def check_database_status() -> dict[str, str]:
     """Check whether MongoDB is configured and reachable without leaking secrets."""
-    client = None
     try:
-        client, _ = _get_database(ping=True)
+        _get_database(ping=True)
         return {"status": "connected", "message": "MongoDB connection is healthy."}
     except DatabaseConfigurationError as exc:
         return {"status": "not_configured", "message": str(exc)}
     except DatabaseConnectionError as exc:
-        return {"status": "unavailable", "message": str(exc)}
+        return {
+            "status": "unavailable",
+            "error_code": exc.error_code,
+            "message": str(exc),
+        }
 
 
 def _user_scope(saved_filename_or_query: dict[str, Any], user_id: str | None) -> dict[str, Any]:
