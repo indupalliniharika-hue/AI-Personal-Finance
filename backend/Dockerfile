@@ -32,12 +32,12 @@ RUN pip install --no-cache-dir "torch==2.16.0" --index-url https://download.pyto
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Step 3: Verify CPU-only PyTorch, zero nvidia-* packages, and working ML imports.
-RUN python -c "import importlib.metadata as m, torch, sentence_transformers, transformers, faiss; \
+# Step 3: Verify CPU-only PyTorch, zero nvidia-* packages, and working ML + TTS imports.
+RUN python -c "import importlib.metadata as m, torch, sentence_transformers, transformers, huggingface_hub, click, faiss, gtts, edge_tts; \
     assert torch.version.cuda is None, f'Expected CPU-only torch, got CUDA {torch.version.cuda}'; \
     nvidia = sorted(d.metadata['Name'] for d in m.distributions() if (d.metadata['Name'] or '').lower().startswith('nvidia-')); \
     assert not nvidia, f'Unexpected NVIDIA CUDA packages installed: {nvidia}'; \
-    print(f'Verified CPU-only ML stack: torch={torch.__version__}, sentence-transformers={sentence_transformers.__version__}, transformers={transformers.__version__}, faiss={faiss.__version__}')"
+    print(f'Verified CPU-only stack: torch={torch.__version__}, sentence-transformers={sentence_transformers.__version__}, transformers={transformers.__version__}, huggingface-hub={huggingface_hub.__version__}, click={click.__version__}, faiss={faiss.__version__}, gTTS={gtts.__version__}')"
 
 # Pre-download embedding model into image cache for fast, reliable cold starts
 RUN python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('sentence-transformers/all-MiniLM-L6-v2')"
