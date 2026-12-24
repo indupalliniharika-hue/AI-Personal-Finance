@@ -1,10 +1,16 @@
 """MongoDB integration for document metadata, summary history, and user sessions."""
 
 import logging
+import socket
+import ssl
+import urllib.parse
 from datetime import datetime, timezone
 from threading import Lock
 from typing import Any
 from uuid import uuid4
+
+import certifi
+import dns.resolver
 
 from pymongo import ASCENDING, DESCENDING, MongoClient
 from pymongo.database import Database
@@ -56,6 +62,27 @@ def _uri_format_flags(uri: str) -> dict[str, Any]:
         "has_wrapping_quotes": has_quotes,
         "has_env_prefix": has_env_prefix,
     }
+
+
+_SAFE_TLS_PATTERNS = (
+    "tlsv1_alert_internal_error",
+    "tlsv1_alert_access_denied",
+    "tlsv1_alert_protocol_version",
+    "certificate_verify_failed",
+    "sslv3_alert_handshake_failure",
+    "handshake_failure",
+    "wrong_version_number",
+    "unexpected_eof",
+)
+
+
+def _extract_tls_detail(exc: Exception) -> str:
+    """Extract an allowlisted safe OpenSSL alert token (never logs raw exception text)."""
+    msg = str(exc).lower()
+    for token in _SAFE_TLS_PATTERNS:
+        if token in msg:
+            return token
+    return "unknown"
 
 
 def _classify_mongo_error(exc: Exception) -> str:
@@ -149,12 +176,14 @@ def _get_database(*, ping: bool = False) -> tuple[MongoClient, Database]:
     except (ConfigurationError, PyMongoError) as exc:
         error_code = _classify_mongo_error(exc)
         flags = _uri_format_flags(uri)
+        tls_detail = _extract_tls_detail(exc) if error_code == "tls_handshake_error" else "n/a"
         # Safe log: NEVER logs raw URI, credentials, hostnames, or exception message text
         logger.warning(
-            "MongoDB connection failed: error_type=%s error_code=%s scheme=%s "
+            "MongoDB connection failed: error_type=%s error_code=%s tls_detail=%s scheme=%s "
             "has_wrapping_quotes=%s has_env_prefix=%s db_name=%s",
             type(exc).__name__,
             error_code,
+            tls_detail,
             flags["scheme"],
             flags["has_wrapping_quotes"],
             flags["has_env_prefix"],
@@ -229,6 +258,169 @@ def ensure_indexes(*, force: bool = False) -> dict[str, str]:
     except (DatabaseConnectionError, PyMongoError) as exc:
         logger.warning("Skipping MongoDB index creation: %s", type(exc).__name__)
         return {"status": "unavailable"}
+
+
+def _safe_ssl_reason(exc: BaseException) -> str:
+    """Return an allowlisted safe OpenSSL reason string (never raw exception text)."""
+    reason = str(getattr(exc, "reason", "") or "").lower()
+    for token in _SAFE_TLS_PATTERNS:
+        if token in reason:
+            return token
+    if reason and reason.replace("_", "").isalnum() and len(reason) <= 48:
+        return reason
+    return _extract_tls_detail(exc)
+
+
+def _probe_node_tls(
+    host: str,
+    port: int,
+    *,
+    cafile: str | None,
+    tls12_only: bool = False,
+    timeout: float = 5.0,
+) -> dict[str, Any]:
+    """Perform a single verified TCP + TLS handshake probe (never disables verification)."""
+    ctx = ssl.create_default_context(cafile=cafile)
+    ctx.check_hostname = True
+    ctx.verify_mode = ssl.CERT_REQUIRED
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    if tls12_only:
+        ctx.maximum_version = ssl.TLSVersion.TLSv1_2
+
+    try:
+        sock = socket.create_connection((host, port), timeout=timeout)
+    except socket.timeout:
+        return {"stage": "tcp", "ok": False, "detail": "tcp_timeout"}
+    except OSError:
+        return {"stage": "tcp", "ok": False, "detail": "tcp_connect_failed"}
+
+    with sock:
+        try:
+            with ctx.wrap_socket(sock, server_hostname=host) as ssock:
+                cipher = ssock.cipher()
+                return {
+                    "stage": "tls",
+                    "ok": True,
+                    "tls_version": ssock.version() or "unknown",
+                    "cipher": cipher[0] if cipher else "unknown",
+                }
+        except ssl.SSLError as exc:
+            return {
+                "stage": "tls",
+                "ok": False,
+                "detail": _safe_ssl_reason(exc),
+                "verify_code": getattr(exc, "verify_code", None),
+            }
+        except OSError:
+            return {"stage": "tls", "ok": False, "detail": "tls_socket_error"}
+
+
+def run_atlas_tls_diagnostic() -> dict[str, Any]:
+    """Temporary startup diagnostic testing DNS SRV + per-node verified TLS handshakes.
+
+    Strictly secret-free: NEVER logs or returns hostnames, IPs, URIs, credentials, or raw errors.
+    NEVER disables TLS certificate verification.
+    """
+    import pymongo
+
+    uri = get_mongo_uri()
+    flags = _uri_format_flags(uri)
+    result: dict[str, Any] = {
+        "runtime": {
+            "openssl": ssl.OPENSSL_VERSION,
+            "pymongo": pymongo.__version__,
+            "certifi": certifi.__version__,
+            "certifi_exists": bool(certifi.where()),
+        },
+        "uri": flags,
+        "srv": {"status": "skipped", "record_count": 0, "ports": []},
+        "nodes": [],
+        "pymongo_ping": {},
+    }
+
+    if is_placeholder(uri) or flags["has_wrapping_quotes"] or flags["has_env_prefix"]:
+        logger.warning("ATLAS_DIAG uri_flags=%s runtime=%s", flags, result["runtime"])
+        return result
+
+    parsed = urllib.parse.urlsplit(uri.strip())
+    result["uri"]["query_keys"] = sorted(urllib.parse.parse_qs(parsed.query).keys())
+    srv_host = parsed.hostname
+
+    if flags["scheme"] == "mongodb+srv" and srv_host:
+        try:
+            answers = dns.resolver.resolve(f"_mongodb._tcp.{srv_host}", "SRV")
+            targets = [(str(r.target).rstrip("."), int(r.port)) for r in answers]
+            result["srv"] = {
+                "status": "ok",
+                "record_count": len(targets),
+                "ports": sorted({p for _, p in targets}),
+            }
+        except Exception as exc:
+            result["srv"] = {"status": "error", "error_type": type(exc).__name__, "record_count": 0, "ports": []}
+            targets = []
+
+        # Also check TXT record option key names only (never values)
+        try:
+            txt_answers = dns.resolver.resolve(srv_host, "TXT")
+            txt_keys: set[str] = set()
+            for r in txt_answers:
+                for raw in getattr(r, "strings", []):
+                    part = raw.decode("utf-8", errors="ignore")
+                    for kv in part.split("&"):
+                        if "=" in kv:
+                            txt_keys.add(kv.split("=", 1)[0].strip().lower())
+            result["srv"]["txt_keys"] = sorted(txt_keys)
+        except Exception:
+            result["srv"]["txt_keys"] = []
+
+        # Probe each Atlas node anonymously as node=0, 1, 2...
+        for idx, (host, port) in enumerate(targets[:5]):
+            node_report = {
+                "node": idx,
+                "port": port,
+                "default_ca": _probe_node_tls(host, port, cafile=None, tls12_only=False),
+                "certifi_ca": _probe_node_tls(host, port, cafile=certifi.where(), tls12_only=False),
+                "certifi_tls12": _probe_node_tls(host, port, cafile=certifi.where(), tls12_only=True),
+            }
+            result["nodes"].append(node_report)
+
+    # Compare PyMongo ping using default CA vs certifi CA (both strictly verified)
+    for label, extra in (("default_ca", {}), ("certifi_ca", {"tlsCAFile": certifi.where()})):
+        tmp_client = None
+        try:
+            tmp_client = MongoClient(
+                uri,
+                serverSelectionTimeoutMS=5000,
+                connectTimeoutMS=5000,
+                socketTimeoutMS=5000,
+                **extra,
+            )
+            tmp_client.admin.command("ping")
+            result["pymongo_ping"][label] = {"ok": True}
+        except Exception as exc:
+            code = _classify_mongo_error(exc)
+            result["pymongo_ping"][label] = {
+                "ok": False,
+                "error_type": type(exc).__name__,
+                "error_code": code,
+                "tls_detail": _extract_tls_detail(exc) if code == "tls_handshake_error" else "n/a",
+            }
+        finally:
+            if tmp_client is not None:
+                try:
+                    tmp_client.close()
+                except Exception:
+                    pass
+
+    logger.warning(
+        "ATLAS_DIAG runtime=%s uri=%s srv=%s nodes=%s pymongo_ping=%s",
+        result["runtime"],
+        result["uri"],
+        result["srv"],
+        result["nodes"],
+        result["pymongo_ping"],
+    )
+    return result
 
 
 def _serialize_doc(doc: dict[str, Any] | None) -> dict[str, Any] | None:

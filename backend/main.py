@@ -27,6 +27,7 @@ from services.database import (
     check_database_status,
     close_mongo_client,
     ensure_indexes,
+    run_atlas_tls_diagnostic,
     try_save_summary_record,
     try_sync_document_metadata,
     try_update_document_status,
@@ -56,6 +57,8 @@ async def lifespan(_app: FastAPI):
         logger.info("JWT_SECRET_KEY validated successfully.")
     idx_status = ensure_indexes()
     logger.info("Startup MongoDB index check status=%s", idx_status.get("status"))
+    if idx_status.get("status") == "unavailable":
+        run_atlas_tls_diagnostic()
     try:
         yield
     finally:
