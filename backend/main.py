@@ -1,6 +1,7 @@
 """FastAPI entry point for the AI Personal Finance Document Explainer backend."""
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 
 from config import is_groq_configured
 from extractor import (
@@ -10,13 +11,14 @@ from extractor import (
     extract_document_pages,
     is_tesseract_available,
 )
-from routers import analysis, documents, sessions
+from routers import analysis, documents, finance, language, sessions
 from services.database import (
     check_database_status,
     try_save_summary_record,
     try_sync_document_metadata,
     try_update_document_status,
 )
+from services.language_service import resolve_language, summarize_document_text_multilingual
 from summarizer import (
     GroqConfigurationError,
     SummarizationError,
@@ -27,15 +29,34 @@ from utils import resolve_upload_path, save_uploaded_file
 app = FastAPI(
     title="AI Personal Finance Document Explainer API",
     description=(
-        "Backend API for uploading, extracting, summarizing, analyzing, comparing, "
-        "querying (RAG), and reporting on personal finance documents."
+        "Backend API for uploading, extracting, translating, reading aloud (TTS), "
+        "summarizing, analyzing, comparing, budgeting, scoring, querying (RAG), "
+        "and reporting on personal finance documents."
     ),
-    version="1.0.0",
+    version="2.0.0",
+)
+
+# Enable CORS for local React/Vite frontend development
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:4173",
+        "http://127.0.0.1:4173",
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 # Register modular routers
 app.include_router(documents.router)
 app.include_router(analysis.router)
+app.include_router(language.router)
+app.include_router(finance.router)
 app.include_router(sessions.router)
 
 
@@ -122,8 +143,14 @@ def extract_text(filename: str):
 
 
 @app.post("/summarize/{filename}", tags=["Analysis"])
-def summarize_document(filename: str):
-    """Extract text from an uploaded document and summarize it with Groq."""
+def summarize_document(
+    filename: str,
+    language: str = Query(
+        default="en",
+        description="Preferred summary language code (e.g. en, te, hi, ta, kn, ml).",
+    ),
+):
+    """Extract text from an uploaded document and summarize it with Groq in the selected language."""
     file_path = resolve_upload_path(filename)
     file_type = file_path.suffix.lstrip(".").upper()
 
@@ -150,8 +177,12 @@ def summarize_document(filename: str):
         ) from exc
 
     extracted_text = "\n\n".join(page["text"] for page in pages)
+    target_lang = resolve_language(language)
     try:
-        result = summarize_document_text(extracted_text)
+        if target_lang and target_lang["code"] != "en":
+            result = summarize_document_text_multilingual(extracted_text, target_lang["code"])
+        else:
+            result = summarize_document_text(extracted_text)
     except GroqConfigurationError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except SummarizationError as exc:

@@ -361,6 +361,13 @@ def generate_pdf_report(
     for term_note in terms_and_conditions[:8]:
         important_observations.append(term_note)
 
+    if is_non_english and target_lang and target_lang.get("script") != "Latin":
+        important_observations.insert(
+            0,
+            f"Note: Built-in PDF fonts best render Latin scripts. For full {target_lang['name']} script "
+            "display and printing, use the web app's Multilingual Summary & Print view.",
+        )
+
     pdf_bytes = generate_document_report_pdf(
         document_name=display_name,
         file_type=file_type,
