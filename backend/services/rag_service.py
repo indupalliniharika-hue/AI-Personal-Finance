@@ -21,7 +21,11 @@ from summarizer import call_groq_text
 
 DEFAULT_CHUNK_SIZE = 700
 DEFAULT_CHUNK_OVERLAP = 120
-MIN_RELEVANCE_SCORE = 0.20
+# Calibrated against real all-MiniLM-L6-v2 cosine similarity on dense single-page financial bills:
+# unrelated queries (e.g. Tokyo weather ~0.006, cricket ~0.063) are rejected locally, while
+# valid financial/overview questions scoring 0.12-0.20 (e.g. 0.167-0.182) reach the strictly
+# grounded LLM prompt (which still returns "not found" whenever a fact is genuinely absent).
+MIN_RELEVANCE_SCORE = 0.12
 
 RAG_SYSTEM_PROMPT = """You are a helpful multilingual personal finance assistant answering questions ONLY from the provided document excerpts.
 
@@ -91,10 +95,12 @@ def chunk_pages(
     overlap: int = DEFAULT_CHUNK_OVERLAP,
     *,
     saved_filename: str = "",
+    original_filename: str = "",
 ) -> list[dict[str, Any]]:
     """Split extracted page/section texts into overlapping meaningful chunks with metadata."""
     chunks: list[dict[str, Any]] = []
     chunk_id = 0
+    display_name = (original_filename or saved_filename or "").strip()
 
     for page in pages:
         text = str(page.get("text") or "").strip()
@@ -113,6 +119,8 @@ def chunk_pages(
             }
             if saved_filename:
                 entry["filename"] = saved_filename
+            if display_name:
+                entry["original_filename"] = display_name
             chunks.append(entry)
             chunk_id += 1
             continue
@@ -138,6 +146,8 @@ def chunk_pages(
                 }
                 if saved_filename:
                     entry["filename"] = saved_filename
+                if display_name:
+                    entry["original_filename"] = display_name
                 chunks.append(entry)
                 chunk_id += 1
 
@@ -204,6 +214,7 @@ def build_or_load_index(
     source_mtime: float,
     *,
     user_id: str | None = None,
+    original_filename: str | None = None,
 ) -> tuple[faiss.Index, list[dict[str, Any]]]:
     """Build or load a persisted FAISS cosine-similarity index scoped to user_id.
 
@@ -215,28 +226,40 @@ def build_or_load_index(
     chunks_path = index_dir / "chunks.json"
     content_hash = _compute_content_hash(pages)
     model_name = get_embedding_model()
+    display_name = (original_filename or saved_filename).strip() or saved_filename
 
     if index_path.exists() and chunks_path.exists():
         try:
             metadata = json.loads(chunks_path.read_text(encoding="utf-8"))
             cached_chunks = metadata.get("chunks")
             matches_model = metadata.get("embedding_model") == model_name
+            matches_filename = metadata.get("saved_filename") in (None, saved_filename)
             matches_content = (
                 metadata.get("content_hash") == content_hash
                 if metadata.get("content_hash")
                 else metadata.get("source_mtime") == source_mtime
             )
-            if matches_model and matches_content and isinstance(cached_chunks, list) and cached_chunks:
+            if (
+                matches_model
+                and matches_filename
+                and matches_content
+                and isinstance(cached_chunks, list)
+                and cached_chunks
+            ):
                 index = faiss.read_index(str(index_path))
                 if index.ntotal == len(cached_chunks):
                     for chunk in cached_chunks:
-                        chunk.setdefault("filename", saved_filename)
+                        chunk["filename"] = saved_filename
+                        if original_filename:
+                            chunk["original_filename"] = display_name
+                        else:
+                            chunk.setdefault("original_filename", metadata.get("original_filename") or saved_filename)
                     return index, cached_chunks
         except Exception:
             # Rebuild index cleanly if cached files are stale or unreadable
             pass
 
-    chunks = chunk_pages(pages, saved_filename=saved_filename)
+    chunks = chunk_pages(pages, saved_filename=saved_filename, original_filename=display_name)
     if not chunks:
         raise RAGServiceError("No text chunks could be created from this document.", status_code=422)
 
@@ -251,6 +274,7 @@ def build_or_load_index(
         json.dumps(
             {
                 "saved_filename": saved_filename,
+                "original_filename": display_name,
                 "source_mtime": source_mtime,
                 "content_hash": content_hash,
                 "embedding_model": model_name,
@@ -272,12 +296,20 @@ def retrieve_relevant_chunks(
     top_k: int = 4,
     *,
     user_id: str | None = None,
+    original_filename: str | None = None,
 ) -> list[dict[str, Any]]:
     """Retrieve the top-k most relevant document chunks for a question."""
-    index, chunks = build_or_load_index(saved_filename, pages, source_mtime, user_id=user_id)
+    index, chunks = build_or_load_index(
+        saved_filename,
+        pages,
+        source_mtime,
+        user_id=user_id,
+        original_filename=original_filename,
+    )
     if index.ntotal == 0 or not chunks:
         return []
 
+    display_name = (original_filename or saved_filename).strip() or saved_filename
     query_vec = _encode_texts([question])
     k = max(1, min(top_k, len(chunks)))
 
@@ -290,6 +322,7 @@ def retrieve_relevant_chunks(
         results.append(
             {
                 "filename": chunk.get("filename", saved_filename),
+                "original_filename": chunk.get("original_filename") or display_name,
                 "chunk_id": chunk["chunk_id"],
                 "page": chunk["page"],
                 "label": chunk["label"],
@@ -310,6 +343,7 @@ def retrieve_relevant_chunks_multi(
     """Retrieve and merge the top-k most relevant chunks across multiple documents.
 
     Each item in `documents` must have: saved_filename, pages, source_mtime.
+    Optionally accepts original_filename for human-readable source citations.
     """
     if not documents:
         return []
@@ -319,9 +353,16 @@ def retrieve_relevant_chunks_multi(
 
     for doc in documents:
         saved_filename = str(doc["saved_filename"])
+        orig_name = str(doc.get("original_filename") or saved_filename).strip() or saved_filename
         pages = doc["pages"]
         source_mtime = float(doc["source_mtime"])
-        index, chunks = build_or_load_index(saved_filename, pages, source_mtime, user_id=user_id)
+        index, chunks = build_or_load_index(
+            saved_filename,
+            pages,
+            source_mtime,
+            user_id=user_id,
+            original_filename=orig_name,
+        )
         if index.ntotal == 0 or not chunks:
             continue
 
@@ -334,6 +375,7 @@ def retrieve_relevant_chunks_multi(
             combined.append(
                 {
                     "filename": chunk.get("filename", saved_filename),
+                    "original_filename": chunk.get("original_filename") or orig_name,
                     "chunk_id": chunk["chunk_id"],
                     "page": chunk["page"],
                     "label": chunk["label"],
@@ -387,17 +429,14 @@ def _generate_grounded_answer(
 
     context_blocks = []
     for item in retrieved:
+        display_source_name = item.get("original_filename") or item["filename"]
         if include_filename_in_source:
-            source_header = f"[Source: {item['filename']} | {item['label']} | Relevance: {item['score']}]"
+            source_header = f"[Source: {display_source_name} | {item['label']} | Relevance: {item['score']}]"
         else:
-            source_header = f"[Source: {item['label']} | Relevance: {item['score']}]"
+            source_header = f"[Source: {display_source_name} | {item['label']} | Relevance: {item['score']}]"
         context_blocks.append(f"{source_header}\n{item['text']}")
 
-    cite_note = (
-        "Cite the source filename and page/section label (e.g. file.pdf, Page 1)."
-        if include_filename_in_source
-        else "Cite the source label (e.g. Page 1)."
-    )
+    cite_note = "Cite the original document filename and page/section label (e.g. bill.pdf, Page 1)."
     language_instruction = (
         f"IMPORTANT: Respond ONLY in simple, clear {lang_info['name']} ({lang_info['native_name']}). "
         "Keep exact numbers, currency values, percentages, dates, filenames, and page labels verbatim. "
@@ -445,6 +484,7 @@ def answer_question(
     response_language: str | None = None,
     *,
     user_id: str | None = None,
+    original_filename: str | None = None,
 ) -> dict[str, Any]:
     """Answer a question strictly from retrieved document chunks using Groq."""
     search_query, query_translated = translate_query_to_english(question)
@@ -455,6 +495,7 @@ def answer_question(
         question=search_query,
         top_k=top_k,
         user_id=user_id,
+        original_filename=original_filename,
     )
     return _generate_grounded_answer(
         question,

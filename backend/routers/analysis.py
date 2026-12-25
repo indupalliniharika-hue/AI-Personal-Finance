@@ -119,17 +119,30 @@ def ask_document_question(
 
     doc_entries: list[dict[str, object]] = []
     primary_file_type = ""
+    primary_original_filename = filename
     for doc_name in unique_filenames:
         file_path = resolve_upload_path(doc_name, user_id=user_id)
         file_type = file_path.suffix.lstrip(".").upper()
         if not primary_file_type:
             primary_file_type = file_type
 
+        display_name = doc_name
+        try:
+            meta = get_document_record(doc_name, user_id=user_id)
+            if meta and isinstance(meta.get("original_filename"), str) and meta["original_filename"].strip():
+                display_name = meta["original_filename"].strip()
+        except (DatabaseConfigurationError, DatabaseConnectionError):
+            pass
+
+        if doc_name == filename:
+            primary_original_filename = display_name
+
         try:
             extracted_type, pages = _safe_extract_pages(file_path)
         except ScannedPDFError as exc:
             return {
                 "filename": doc_name,
+                "original_filename": display_name,
                 "file_type": file_type,
                 "qa_status": "ocr_not_supported",
                 "message": str(exc),
@@ -141,6 +154,7 @@ def ask_document_question(
         doc_entries.append(
             {
                 "saved_filename": doc_name,
+                "original_filename": display_name,
                 "pages": pages,
                 "source_mtime": file_path.stat().st_mtime,
             }
@@ -157,6 +171,7 @@ def ask_document_question(
                 top_k=payload.top_k,
                 response_language=payload.response_language,
                 user_id=user_id,
+                original_filename=str(single["original_filename"]),
             )
         else:
             result = answer_question_multi(
@@ -193,6 +208,7 @@ def ask_document_question(
 
     return {
         "filename": filename,
+        "original_filename": primary_original_filename,
         "file_type": primary_file_type,
         "qa_status": "success",
         "chat_sync": chat_sync,
