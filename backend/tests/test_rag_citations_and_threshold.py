@@ -225,3 +225,69 @@ def test_cross_document_isolation_and_mismatched_cache_rebuild():
         )
         assert rebuilt[0]["filename"] == doc_a
         assert "24,850" in rebuilt[0]["text"]
+
+
+def test_chat_ask_and_history_override_stale_uuid_original_filename(monkeypatch):
+    client = TestClient(app)
+    orig_name = "02_sample_credit_card_bill.pdf"
+    saved_name = _upload_sample_bill(
+        client,
+        orig_name,
+        ["Credit Card Bill: Total Amount Due Rs. 24,850"],
+    )
+
+    # 1. POST /ask/{saved_name}: simulate stale RAG output where original_filename == saved_name (UUID)
+    stale_rag_result = {
+        "question": "Total due?",
+        "answer": "Rs. 24,850",
+        "answer_found": True,
+        "response_language": {"code": "en", "name": "English"},
+        "sources": [
+            {
+                "filename": saved_name,
+                "original_filename": saved_name,  # stale UUID fallback!
+                "chunk_id": 0,
+                "page": 1,
+                "label": "Page 1",
+                "score": 0.41,
+                "text": "Total Amount Due Rs. 24,850",
+            }
+        ],
+    }
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_mock_key")
+    with patch("routers.analysis.get_document_record", return_value={"saved_filename": saved_name, "original_filename": orig_name}), \
+         patch("routers.analysis.answer_question", return_value=stale_rag_result), \
+         patch("routers.analysis.try_save_chat_message", return_value={"status": "saved"}):
+        r_ask = client.post(f"/ask/{saved_name}", json={"question": "Total due?"})
+
+    assert r_ask.status_code == 200
+    ask_src = r_ask.json()["sources"][0]
+    assert ask_src["filename"] == saved_name  # internal ID preserved
+    assert ask_src["original_filename"] == orig_name  # display name fixed!
+
+    # 2. GET /chat/history/{saved_name}: enrich both missing and stale-UUID sources
+    saved_messages = [
+        {
+            "message_id": "m1",
+            "question": "Old missing",
+            "answer": "Rs. 24,850",
+            "sources": [{"filename": saved_name, "label": "Page 1", "score": 0.35}],
+        },
+        {
+            "message_id": "m2",
+            "question": "Old stale uuid",
+            "answer": "Rs. 24,850",
+            "sources": [{"filename": saved_name, "original_filename": saved_name, "label": "Page 1", "score": 0.38}],
+        },
+    ]
+    with patch("routers.analysis.list_chat_messages", return_value=saved_messages), \
+         patch("routers.analysis.list_document_records", return_value=[{"saved_filename": saved_name, "original_filename": orig_name}]):
+        r_hist = client.get(f"/chat/history/{saved_name}")
+
+    assert r_hist.status_code == 200
+    msgs = r_hist.json()["messages"]
+    for msg in msgs:
+        src = msg["sources"][0]
+        assert src["filename"] == saved_name  # internal ID preserved
+        assert src["original_filename"] == orig_name  # display name enriched!
+
