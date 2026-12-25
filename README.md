@@ -1,4 +1,4 @@
-# AI-Powered Personal Finance Document Explainer
+﻿# AI-Powered Personal Finance Document Explainer
 
 > \*\*Understand financial documents in simple language --- with AI,
 > multilingual explanations, and voice assistance.\*\*
@@ -20,7 +20,6 @@ supported languages.
 * !\[System Architecture](docs/diagrams/system-architecture.png)
 * [Application Workflow](#application-workflow)
 * [Use Case Diagram](#use-case-diagram)
-* !\[Use Case Diagram](docs/diagrams/use-case-diagram.png)
 * [RAG Question-Answering Flow](#rag-question-answering-flow)
 * [Database Design](#database-design)
 * [Security and Privacy](#security-and-privacy)
@@ -221,40 +220,7 @@ flowchart TD
 
 ## Use Case Diagram
 
-``` mermaid
-flowchart LR
-    User(\[User])
-    subgraph System\[AI Personal Finance Document Explainer]
-      UC1((Register / Login))
-      UC2((Upload Document))
-      UC3((View Dashboard))
-      UC4((Generate Summary))
-      UC5((Ask Questions))
-      UC6((View Source Pages))
-      UC7((Extract Financial Details))
-      UC8((Compare Documents))
-      UC9((Translate Explanation))
-      UC10((Listen to Explanation))
-      UC11((Download PDF Report))
-      UC12((Manage Budget))
-      UC13((View Financial Health))
-      UC14((Logout))
-    end
-    User --- UC1
-    User --- UC2
-    User --- UC3
-    User --- UC4
-    User --- UC5
-    User --- UC6
-    User --- UC7
-    User --- UC8
-    User --- UC9
-    User --- UC10
-    User --- UC11
-    User --- UC12
-    User --- UC13
-    User --- UC14
-```
+![Use Case Diagram](docs/diagrams/use-case-diagram.png)
 
 ## RAG Question-Answering Flow
 
@@ -519,18 +485,18 @@ a service restarts or redeploys.
 
 ``` text
 AI-Personal-Finance/
-├── backend/
-│   ├── main.py
-│   ├── requirements.txt
-│   ├── Dockerfile
-│   └── ... backend routers, services, models and tests
-├── frontend/
-│   ├── src/
-│   ├── package.json
-│   └── ... React application files
-├── database/
-├── render.yaml
-└── README.md
+â”œâ”€â”€ backend/
+â”‚   â”œâ”€â”€ main.py
+â”‚   â”œâ”€â”€ requirements.txt
+â”‚   â”œâ”€â”€ Dockerfile
+â”‚   â””â”€â”€ ... backend routers, services, models and tests
+â”œâ”€â”€ frontend/
+â”‚   â”œâ”€â”€ src/
+â”‚   â”œâ”€â”€ package.json
+â”‚   â””â”€â”€ ... React application files
+â”œâ”€â”€ database/
+â”œâ”€â”€ render.yaml
+â””â”€â”€ README.md
 ```
 
 Adjust this tree to match the actual folders and files in your latest
@@ -565,4 +531,6 @@ guaranteed financial, legal, or investment advice.
 
 Add your name, department, college, academic year, and team details here
 if required by your institution.
+
+
 
