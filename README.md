@@ -20,6 +20,7 @@ supported languages.
 * !\[System Architecture](docs/diagrams/system-architecture.png)
 * [Application Workflow](#application-workflow)
 * [Use Case Diagram](#use-case-diagram)
+* !\[Use Case Diagram](docs/diagrams/use-case-diagram.png)
 * [RAG Question-Answering Flow](#rag-question-answering-flow)
 * [Database Design](#database-design)
 * [Security and Privacy](#security-and-privacy)
