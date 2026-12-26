@@ -1,7 +1,7 @@
 ﻿# AI-Powered Personal Finance Document Explainer
 
-> \*\*Understand financial documents in simple language --- with AI,
-> multilingual explanations, and voice assistance.\*\*
+> \\\*\\\*Understand financial documents in simple language --- with AI,
+> multilingual explanations, and voice assistance.\\\*\\\*
 
 An AI-powered web application that helps users understand financial
 documents such as credit-card bills, loan agreements, and other
@@ -139,27 +139,27 @@ it directly when viewing this README.
 
 ``` mermaid
 flowchart TB
-    U\[User] --> FE\[React + Vite Frontend]
-    FE -->|HTTPS / REST API| API\[FastAPI Backend]
-    API --> AUTH\[Authentication and Authorization]
-    API --> UP\[Document Upload and Validation]
-    UP --> EXT\[PDF / DOCX Text Extraction]
-    UP --> OCR\[Tesseract OCR for Scanned Files]
-    EXT --> PROC\[Text Cleaning and Chunking]
+    U\\\[User] --> FE\\\[React + Vite Frontend]
+    FE -->|HTTPS / REST API| API\\\[FastAPI Backend]
+    API --> AUTH\\\[Authentication and Authorization]
+    API --> UP\\\[Document Upload and Validation]
+    UP --> EXT\\\[PDF / DOCX Text Extraction]
+    UP --> OCR\\\[Tesseract OCR for Scanned Files]
+    EXT --> PROC\\\[Text Cleaning and Chunking]
     OCR --> PROC
-    PROC --> EMB\[Sentence Transformer Embeddings]
-    EMB --> FAISS\[(FAISS Vector Index)]
-    PROC --> DB\[(MongoDB Atlas)]
-    API --> LLM\[Groq LLM]
+    PROC --> EMB\\\[Sentence Transformer Embeddings]
+    EMB --> FAISS\\\[(FAISS Vector Index)]
+    PROC --> DB\\\[(MongoDB Atlas)]
+    API --> LLM\\\[Groq LLM]
     FAISS -->|Relevant document chunks| LLM
-    LLM --> OUT\[Summary / Chat / Financial Insights]
-    API --> TR\[Translation Service]
-    TR --> TTS\[Text-to-Speech]
+    LLM --> OUT\\\[Summary / Chat / Financial Insights]
+    API --> TR\\\[Translation Service]
+    TR --> TTS\\\[Text-to-Speech]
     OUT --> FE
     TTS --> FE
-    API --> PDF\[PDF Report Generator]
+    API --> PDF\\\[PDF Report Generator]
     PDF --> FE
-    API --> BUD\[Budget and Financial Health Services]
+    API --> BUD\\\[Budget and Financial Health Services]
     BUD --> DB
 ```
 
@@ -185,42 +185,42 @@ and voice features.
 
 ``` mermaid
 flowchart TD
-    A(\[Start]) --> B\[Open Web Application]
+    A(\\\[Start]) --> B\\\[Open Web Application]
     B --> C{Registered User?}
-    C -->|No| D\[Register]
-    C -->|Yes| E\[Login]
+    C -->|No| D\\\[Register]
+    C -->|Yes| E\\\[Login]
     D --> E
-    E --> F\[Open Dashboard]
-    F --> G\[Upload Financial Document]
-    G --> H\[Validate File]
+    E --> F\\\[Open Dashboard]
+    F --> G\\\[Upload Financial Document]
+    G --> H\\\[Validate File]
     H --> I{Valid and Supported?}
-    I -->|No| J\[Show Validation Error]
+    I -->|No| J\\\[Show Validation Error]
     J --> G
-    I -->|Yes| K\[Extract Text / OCR]
-    K --> L\[Clean and Split Text]
-    L --> M\[Create Embeddings and Index]
-    M --> N\[Save Document Records]
+    I -->|Yes| K\\\[Extract Text / OCR]
+    K --> L\\\[Clean and Split Text]
+    L --> M\\\[Create Embeddings and Index]
+    M --> N\\\[Save Document Records]
     N --> O{Choose Feature}
-    O --> P\[Generate Summary]
-    O --> Q\[Ask Document Questions]
-    O --> R\[Extract Financial Details]
-    O --> S\[Compare Documents]
-    O --> T\[Translate and Listen]
-    O --> V\[Generate PDF Report]
-    O --> W\[Use Budget Planner]
-    P --> X\[Display Results]
+    O --> P\\\[Generate Summary]
+    O --> Q\\\[Ask Document Questions]
+    O --> R\\\[Extract Financial Details]
+    O --> S\\\[Compare Documents]
+    O --> T\\\[Translate and Listen]
+    O --> V\\\[Generate PDF Report]
+    O --> W\\\[Use Budget Planner]
+    P --> X\\\[Display Results]
     Q --> X
     R --> X
     S --> X
     T --> X
     V --> X
     W --> X
-    X --> Y(\[End])
+    X --> Y(\\\[End])
 ```
 
 ## Use Case Diagram
 
-![Use Case Diagram](docs/diagrams/use-case-diagram.png)
+!\[Use Case Diagram](docs/diagrams/use-case-diagram.png)
 
 ## RAG Question-Answering Flow
 
@@ -229,15 +229,15 @@ content from the user's uploaded documents.
 
 ``` mermaid
 flowchart TD
-    A\[User asks a question] --> B\[Convert question into embedding]
-    B --> C\[Search relevant chunks in FAISS]
-    C --> D\[Retrieve matching text and page metadata]
+    A\\\[User asks a question] --> B\\\[Convert question into embedding]
+    B --> C\\\[Search relevant chunks in FAISS]
+    C --> D\\\[Retrieve matching text and page metadata]
     D --> E{Relevant evidence found?}
-    E -->|No| F\[Return a not-found response]
-    E -->|Yes| G\[Send question and evidence to Groq LLM]
-    G --> H\[Generate document-grounded answer]
-    H --> I\[Attach available filename and page references]
-    I --> J\[Display answer in chat]
+    E -->|No| F\\\[Return a not-found response]
+    E -->|Yes| G\\\[Send question and evidence to Groq LLM]
+    G --> H\\\[Generate document-grounded answer]
+    H --> I\\\[Attach available filename and page references]
+    I --> J\\\[Display answer in chat]
 ```
 
 ## Database Design
@@ -250,52 +250,52 @@ erDiagram
     USERS ||--o{ DOCUMENTS : uploads
     USERS ||--o{ SUMMARIES : owns
     USERS ||--o{ SESSIONS : creates
-    USERS ||--o{ BUDGET\_ENTRIES : records
-    USERS ||--o{ BUDGET\_PLANS : maintains
-    USERS ||--o{ CHAT\_MESSAGES : sends
+    USERS ||--o{ BUDGET\\\_ENTRIES : records
+    USERS ||--o{ BUDGET\\\_PLANS : maintains
+    USERS ||--o{ CHAT\\\_MESSAGES : sends
     DOCUMENTS ||--o{ SUMMARIES : has
-    DOCUMENTS ||--o{ CHAT\_MESSAGES : provides\_context
+    DOCUMENTS ||--o{ CHAT\\\_MESSAGES : provides\\\_context
 
     USERS {
-      string user\_id
+      string user\\\_id
       string email
-      string password\_hash
+      string password\\\_hash
     }
     DOCUMENTS {
-      string document\_id
-      string user\_id
-      string original\_filename
-      string file\_type
-      datetime uploaded\_at
+      string document\\\_id
+      string user\\\_id
+      string original\\\_filename
+      string file\\\_type
+      datetime uploaded\\\_at
     }
     SUMMARIES {
-      string summary\_id
-      string user\_id
-      string document\_id
-      string summary\_text
-      datetime created\_at
+      string summary\\\_id
+      string user\\\_id
+      string document\\\_id
+      string summary\\\_text
+      datetime created\\\_at
     }
     SESSIONS {
-      string session\_id
-      string user\_id
-      datetime created\_at
+      string session\\\_id
+      string user\\\_id
+      datetime created\\\_at
     }
-    BUDGET\_ENTRIES {
-      string entry\_id
-      string user\_id
+    BUDGET\\\_ENTRIES {
+      string entry\\\_id
+      string user\\\_id
       string category
       number amount
-      string entry\_type
+      string entry\\\_type
     }
-    BUDGET\_PLANS {
-      string plan\_id
-      string user\_id
-      number planned\_income
+    BUDGET\\\_PLANS {
+      string plan\\\_id
+      string user\\\_id
+      number planned\\\_income
     }
-    CHAT\_MESSAGES {
-      string message\_id
-      string user\_id
-      string document\_id
+    CHAT\\\_MESSAGES {
+      string message\\\_id
+      string user\\\_id
+      string document\\\_id
       string question
       string answer
     }
@@ -343,7 +343,7 @@ cd AI-Personal-Finance
 ``` powershell
 cd backend
 python -m venv .venv
-.\\.venv\\Scripts\\Activate.ps1
+.\\\\.venv\\\\Scripts\\\\Activate.ps1
 pip install -r requirements.txt
 ```
 
@@ -535,21 +535,78 @@ if required by your institution.
 
 
 
----
+
+\---
 
 ## Project Diagrams
 
-### 1. System Architecture
-![System Architecture](docs/diagrams/system-architecture.png)
+### 1\. System Architecture
 
-### 2. Use Case Diagram
-![Use Case Diagram](docs/diagrams/use-case-diagram.png)
+!\[System Architecture](docs/diagrams/system-architecture.png)
 
-### 3. DFD Level 0 – Context Diagram
-![DFD Level 0](docs/diagrams/data-flow-level-0.jpeg)
+### 2\. Use Case Diagram
 
-### 4. DFD Level 1 – Detailed Data Flow
-![DFD Level 1](docs/diagrams/data-flow-level-1.png)
+!\[Use Case Diagram](docs/diagrams/use-case-diagram.png)
 
-### 5. Entity Relationship Diagram
-![ER Diagram](docs/diagrams/er-diagram.png)
+### 3\. DFD Level 0 – Context Diagram
+
+!\[DFD Level 0](docs/diagrams/data-flow-level-0.jpeg)
+
+### 4\. DFD Level 1 – Detailed Data Flow
+
+!\[DFD Level 1](docs/diagrams/data-flow-level-1.png)
+
+### 5\. Entity Relationship Diagram
+
+!\[ER Diagram](docs/diagrams/er-diagram.png)
+
+\## Load Testing
+
+
+
+Load testing was performed using \*\*Grafana k6\*\* to evaluate the basic response performance of the deployed frontend and backend.
+
+
+
+\### Test Configuration
+
+\- Tool: Grafana k6
+
+\- Virtual Users: 5
+
+\- Test Duration: 30 seconds
+
+\- Frontend: Vercel homepage
+
+\- Backend: Render health endpoint (`/health`)
+
+
+
+\### Test Results
+
+
+
+| Metric | Frontend | Backend |
+
+|---|---:|---:|
+
+| HTTP Requests | 75 | 70 |
+
+| Average Response Time | 76.12 ms | 161.43 ms |
+
+| Failed Requests | 0% | 0% |
+
+| Checks Passed | 100% | 100% |
+
+
+
+\### Conclusion
+
+
+
+Both tested endpoints returned successful responses during the initial test with five virtual users over 30 seconds.
+
+
+
+\*\*Testing Scope:\*\* These tests covered only the frontend homepage and backend health endpoint. Authenticated workflows, document uploads, database operations, and AI processing were not included.
+
