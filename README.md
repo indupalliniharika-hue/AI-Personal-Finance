@@ -184,38 +184,72 @@ and voice features.
 ## Application Workflow
 
 ``` mermaid
+
+
 flowchart TD
-    A(\\\[Start]) --> B\\\[Open Web Application]
-    B --> C{Registered User?}
-    C -->|No| D\\\[Register]
-    C -->|Yes| E\\\[Login]
-    D --> E
-    E --> F\\\[Open Dashboard]
-    F --> G\\\[Upload Financial Document]
-    G --> H\\\[Validate File]
-    H --> I{Valid and Supported?}
-    I -->|No| J\\\[Show Validation Error]
-    J --> G
-    I -->|Yes| K\\\[Extract Text / OCR]
-    K --> L\\\[Clean and Split Text]
-    L --> M\\\[Create Embeddings and Index]
-    M --> N\\\[Save Document Records]
-    N --> O{Choose Feature}
-    O --> P\\\[Generate Summary]
-    O --> Q\\\[Ask Document Questions]
-    O --> R\\\[Extract Financial Details]
-    O --> S\\\[Compare Documents]
-    O --> T\\\[Translate and Listen]
-    O --> V\\\[Generate PDF Report]
-    O --> W\\\[Use Budget Planner]
-    P --> X\\\[Display Results]
-    Q --> X
-    R --> X
-    S --> X
-    T --> X
-    V --> X
-    W --> X
-    X --> Y(\\\[End])
+
+&#x20;   A(\[Start]) --> B\[Open Web Application]
+
+&#x20;   B --> C{Registered User?}
+
+&#x20;   C -->|No| D\[Register]
+
+&#x20;   C -->|Yes| E\[Login]
+
+&#x20;   D --> E
+
+&#x20;   E --> F\[Open Dashboard]
+
+&#x20;   F --> G\[Upload Financial Document]
+
+&#x20;   G --> H\[Validate File]
+
+&#x20;   H --> I{Valid and Supported?}
+
+&#x20;   I -->|No| J\[Show Validation Error]
+
+&#x20;   J --> G
+
+&#x20;   I -->|Yes| K\[Extract Text / OCR]
+
+&#x20;   K --> L\[Clean and Split Text]
+
+&#x20;   L --> M\[Create Embeddings and Index]
+
+&#x20;   M --> N\[Save Document Records]
+
+&#x20;   N --> O{Choose Feature}
+
+&#x20;   O --> P\[Generate Summary]
+
+&#x20;   O --> Q\[Ask Document Questions]
+
+&#x20;   O --> R\[Extract Financial Details]
+
+&#x20;   O --> S\[Compare Documents]
+
+&#x20;   O --> T\[Translate and Listen]
+
+&#x20;   O --> V\[Generate PDF Report]
+
+&#x20;   O --> W\[Use Budget Planner]
+
+&#x20;   P --> X\[Display Results]
+
+&#x20;   Q --> X
+
+&#x20;   R --> X
+
+&#x20;   S --> X
+
+&#x20;   T --> X
+
+&#x20;   V --> X
+
+&#x20;   W --> X
+
+&#x20;   X --> Y(\[End])
+
 ```
 
 ## Use Case Diagram
@@ -246,59 +280,114 @@ The following is a conceptual overview of the main MongoDB collections.
 Exact fields may change as the application evolves.
 
 ``` mermaid
-erDiagram
-    USERS ||--o{ DOCUMENTS : uploads
-    USERS ||--o{ SUMMARIES : owns
-    USERS ||--o{ SESSIONS : creates
-    USERS ||--o{ BUDGET\\\_ENTRIES : records
-    USERS ||--o{ BUDGET\\\_PLANS : maintains
-    USERS ||--o{ CHAT\\\_MESSAGES : sends
-    DOCUMENTS ||--o{ SUMMARIES : has
-    DOCUMENTS ||--o{ CHAT\\\_MESSAGES : provides\\\_context
 
-    USERS {
-      string user\\\_id
-      string email
-      string password\\\_hash
-    }
-    DOCUMENTS {
-      string document\\\_id
-      string user\\\_id
-      string original\\\_filename
-      string file\\\_type
-      datetime uploaded\\\_at
-    }
-    SUMMARIES {
-      string summary\\\_id
-      string user\\\_id
-      string document\\\_id
-      string summary\\\_text
-      datetime created\\\_at
-    }
-    SESSIONS {
-      string session\\\_id
-      string user\\\_id
-      datetime created\\\_at
-    }
-    BUDGET\\\_ENTRIES {
-      string entry\\\_id
-      string user\\\_id
-      string category
-      number amount
-      string entry\\\_type
-    }
-    BUDGET\\\_PLANS {
-      string plan\\\_id
-      string user\\\_id
-      number planned\\\_income
-    }
-    CHAT\\\_MESSAGES {
-      string message\\\_id
-      string user\\\_id
-      string document\\\_id
-      string question
-      string answer
-    }
+
+erDiagram
+
+&#x20;   USERS ||--o{ DOCUMENTS : uploads
+
+&#x20;   USERS ||--o{ SUMMARIES : owns
+
+&#x20;   USERS ||--o{ SESSIONS : creates
+
+&#x20;   USERS ||--o{ BUDGET\_ENTRIES : records
+
+&#x20;   USERS ||--o{ BUDGET\_PLANS : maintains
+
+&#x20;   USERS ||--o{ CHAT\_MESSAGES : sends
+
+&#x20;   DOCUMENTS ||--o{ SUMMARIES : has
+
+&#x20;   DOCUMENTS ||--o{ CHAT\_MESSAGES : provides\_context
+
+
+
+&#x20;   USERS {
+
+&#x20;       string user\_id
+
+&#x20;       string email
+
+&#x20;       string password\_hash
+
+&#x20;   }
+
+&#x20;   DOCUMENTS {
+
+&#x20;       string document\_id
+
+&#x20;       string user\_id
+
+&#x20;       string original\_filename
+
+&#x20;       string file\_type
+
+&#x20;       datetime uploaded\_at
+
+&#x20;   }
+
+&#x20;   SUMMARIES {
+
+&#x20;       string summary\_id
+
+&#x20;       string user\_id
+
+&#x20;       string document\_id
+
+&#x20;       string summary\_text
+
+&#x20;       datetime created\_at
+
+&#x20;   }
+
+&#x20;   SESSIONS {
+
+&#x20;       string session\_id
+
+&#x20;       string user\_id
+
+&#x20;       datetime created\_at
+
+&#x20;   }
+
+&#x20;   BUDGET\_ENTRIES {
+
+&#x20;       string entry\_id
+
+&#x20;       string user\_id
+
+&#x20;       string category
+
+&#x20;       number amount
+
+&#x20;       string entry\_type
+
+&#x20;   }
+
+&#x20;   BUDGET\_PLANS {
+
+&#x20;       string plan\_id
+
+&#x20;       string user\_id
+
+&#x20;       number planned\_income
+
+&#x20;   }
+
+&#x20;   CHAT\_MESSAGES {
+
+&#x20;       string message\_id
+
+&#x20;       string user\_id
+
+&#x20;       string document\_id
+
+&#x20;       string question
+
+&#x20;       string answer
+
+&#x20;   }
+
 ```
 
 **Note:** This is a high-level logical diagram, not a claim that MongoDB
