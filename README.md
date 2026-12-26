@@ -1,7 +1,7 @@
 ﻿# AI-Powered Personal Finance Document Explainer
 
-> \\\*\\\*Understand financial documents in simple language --- with AI,
-> multilingual explanations, and voice assistance.\\\*\\\*
+> **Understand financial documents in simple language --- with AI,
+> multilingual explanations, and voice assistance.**
 
 An AI-powered web application that helps users understand financial
 documents such as credit-card bills, loan agreements, and other
@@ -17,7 +17,7 @@ supported languages.
 * [Key Features](#key-features)
 * [Technology Stack](#technology-stack)
 * [System Architecture](#system-architecture)
-* !\[System Architecture](docs/diagrams/system-architecture.png)
+* ![System Architecture](docs/diagrams/system-architecture.png)
 * [Application Workflow](#application-workflow)
 * [Use Case Diagram](#use-case-diagram)
 * [RAG Question-Answering Flow](#rag-question-answering-flow)
@@ -63,11 +63,11 @@ output where available.
 
 ## Key Features
 
-\---
+---
 
 Feature                             Description
 
-\---
+---
 
 User authentication                 Registration, login, logout, and
 protected application features
@@ -117,7 +117,7 @@ overview information
 
 Layer                 Technologies
 
-\---
+---
 
 Frontend              React.js, Vite, Tailwind CSS
 Backend               Python 3.11, FastAPI
@@ -137,29 +137,29 @@ Deployment            Vercel (frontend), Render (backend)
 The following architecture diagram is written in Mermaid. GitHub renders
 it directly when viewing this README.
 
-``` mermaid
+```mermaid
 flowchart TB
-    U\\\[User] --> FE\\\[React + Vite Frontend]
-    FE -->|HTTPS / REST API| API\\\[FastAPI Backend]
-    API --> AUTH\\\[Authentication and Authorization]
-    API --> UP\\\[Document Upload and Validation]
-    UP --> EXT\\\[PDF / DOCX Text Extraction]
-    UP --> OCR\\\[Tesseract OCR for Scanned Files]
-    EXT --> PROC\\\[Text Cleaning and Chunking]
+    U[User] --> FE[React + Vite Frontend]
+    FE -->|HTTPS / REST API| API[FastAPI Backend]
+    API --> AUTH[Authentication and Authorization]
+    API --> UP[Document Upload and Validation]
+    UP --> EXT[PDF / DOCX Text Extraction]
+    UP --> OCR[Tesseract OCR for Scanned Files]
+    EXT --> PROC[Text Cleaning and Chunking]
     OCR --> PROC
-    PROC --> EMB\\\[Sentence Transformer Embeddings]
-    EMB --> FAISS\\\[(FAISS Vector Index)]
-    PROC --> DB\\\[(MongoDB Atlas)]
-    API --> LLM\\\[Groq LLM]
+    PROC --> EMB[Sentence Transformer Embeddings]
+    EMB --> FAISS[(FAISS Vector Index)]
+    PROC --> DB[(MongoDB Atlas)]
+    API --> LLM[Groq LLM]
     FAISS -->|Relevant document chunks| LLM
-    LLM --> OUT\\\[Summary / Chat / Financial Insights]
-    API --> TR\\\[Translation Service]
-    TR --> TTS\\\[Text-to-Speech]
+    LLM --> OUT[Summary / Chat / Financial Insights]
+    API --> TR[Translation Service]
+    TR --> TTS[Text-to-Speech]
     OUT --> FE
     TTS --> FE
-    API --> PDF\\\[PDF Report Generator]
+    API --> PDF[PDF Report Generator]
     PDF --> FE
-    API --> BUD\\\[Budget and Financial Health Services]
+    API --> BUD[Budget and Financial Health Services]
     BUD --> DB
 ```
 
@@ -183,95 +183,95 @@ and voice features.
 
 ## Application Workflow
 
-``` mermaid
+```mermaid
 
 
 flowchart TD
 
-&#x20;   A(\[Start]) --> B\[Open Web Application]
+       A([Start]) --> B[Open Web Application]
 
-&#x20;   B --> C{Registered User?}
+       B --> C{Registered User?}
 
-&#x20;   C -->|No| D\[Register]
+       C -->|No| D[Register]
 
-&#x20;   C -->|Yes| E\[Login]
+       C -->|Yes| E[Login]
 
-&#x20;   D --> E
+       D --> E
 
-&#x20;   E --> F\[Open Dashboard]
+       E --> F[Open Dashboard]
 
-&#x20;   F --> G\[Upload Financial Document]
+       F --> G[Upload Financial Document]
 
-&#x20;   G --> H\[Validate File]
+       G --> H[Validate File]
 
-&#x20;   H --> I{Valid and Supported?}
+       H --> I{Valid and Supported?}
 
-&#x20;   I -->|No| J\[Show Validation Error]
+       I -->|No| J[Show Validation Error]
 
-&#x20;   J --> G
+       J --> G
 
-&#x20;   I -->|Yes| K\[Extract Text / OCR]
+       I -->|Yes| K[Extract Text / OCR]
 
-&#x20;   K --> L\[Clean and Split Text]
+       K --> L[Clean and Split Text]
 
-&#x20;   L --> M\[Create Embeddings and Index]
+       L --> M[Create Embeddings and Index]
 
-&#x20;   M --> N\[Save Document Records]
+       M --> N[Save Document Records]
 
-&#x20;   N --> O{Choose Feature}
+       N --> O{Choose Feature}
 
-&#x20;   O --> P\[Generate Summary]
+       O --> P[Generate Summary]
 
-&#x20;   O --> Q\[Ask Document Questions]
+       O --> Q[Ask Document Questions]
 
-&#x20;   O --> R\[Extract Financial Details]
+       O --> R[Extract Financial Details]
 
-&#x20;   O --> S\[Compare Documents]
+       O --> S[Compare Documents]
 
-&#x20;   O --> T\[Translate and Listen]
+       O --> T[Translate and Listen]
 
-&#x20;   O --> V\[Generate PDF Report]
+       O --> V[Generate PDF Report]
 
-&#x20;   O --> W\[Use Budget Planner]
+       O --> W[Use Budget Planner]
 
-&#x20;   P --> X\[Display Results]
+       P --> X[Display Results]
 
-&#x20;   Q --> X
+       Q --> X
 
-&#x20;   R --> X
+       R --> X
 
-&#x20;   S --> X
+       S --> X
 
-&#x20;   T --> X
+       T --> X
 
-&#x20;   V --> X
+       V --> X
 
-&#x20;   W --> X
+       W --> X
 
-&#x20;   X --> Y(\[End])
+       X --> Y([End])
 
 ```
 
 ## Use Case Diagram
 
-!\[Use Case Diagram](docs/diagrams/use-case-diagram.png)
+![Use Case Diagram](docs/diagrams/use-case-diagram.png)
 
 ## RAG Question-Answering Flow
 
 Retrieval-Augmented Generation (RAG) grounds an answer in relevant
 content from the user's uploaded documents.
 
-``` mermaid
+```mermaid
 flowchart TD
-    A\\\[User asks a question] --> B\\\[Convert question into embedding]
-    B --> C\\\[Search relevant chunks in FAISS]
-    C --> D\\\[Retrieve matching text and page metadata]
+    A[User asks a question] --> B[Convert question into embedding]
+    B --> C[Search relevant chunks in FAISS]
+    C --> D[Retrieve matching text and page metadata]
     D --> E{Relevant evidence found?}
-    E -->|No| F\\\[Return a not-found response]
-    E -->|Yes| G\\\[Send question and evidence to Groq LLM]
-    G --> H\\\[Generate document-grounded answer]
-    H --> I\\\[Attach available filename and page references]
-    I --> J\\\[Display answer in chat]
+    E -->|No| F[Return a not-found response]
+    E -->|Yes| G[Send question and evidence to Groq LLM]
+    G --> H[Generate document-grounded answer]
+    H --> I[Attach available filename and page references]
+    I --> J[Display answer in chat]
 ```
 
 ## Database Design
@@ -279,114 +279,114 @@ flowchart TD
 The following is a conceptual overview of the main MongoDB collections.
 Exact fields may change as the application evolves.
 
-``` mermaid
+```mermaid
 
 
 erDiagram
 
-&#x20;   USERS ||--o{ DOCUMENTS : uploads
+       USERS ||--o{ DOCUMENTS : uploads
 
-&#x20;   USERS ||--o{ SUMMARIES : owns
+       USERS ||--o{ SUMMARIES : owns
 
-&#x20;   USERS ||--o{ SESSIONS : creates
+       USERS ||--o{ SESSIONS : creates
 
-&#x20;   USERS ||--o{ BUDGET\_ENTRIES : records
+       USERS ||--o{ BUDGET_ENTRIES : records
 
-&#x20;   USERS ||--o{ BUDGET\_PLANS : maintains
+       USERS ||--o{ BUDGET_PLANS : maintains
 
-&#x20;   USERS ||--o{ CHAT\_MESSAGES : sends
+       USERS ||--o{ CHAT_MESSAGES : sends
 
-&#x20;   DOCUMENTS ||--o{ SUMMARIES : has
+       DOCUMENTS ||--o{ SUMMARIES : has
 
-&#x20;   DOCUMENTS ||--o{ CHAT\_MESSAGES : provides\_context
+       DOCUMENTS ||--o{ CHAT_MESSAGES : provides_context
 
 
 
-&#x20;   USERS {
+       USERS {
 
-&#x20;       string user\_id
+           string user_id
 
-&#x20;       string email
+           string email
 
-&#x20;       string password\_hash
+           string password_hash
 
-&#x20;   }
+       }
 
-&#x20;   DOCUMENTS {
+       DOCUMENTS {
 
-&#x20;       string document\_id
+           string document_id
 
-&#x20;       string user\_id
+           string user_id
 
-&#x20;       string original\_filename
+           string original_filename
 
-&#x20;       string file\_type
+           string file_type
 
-&#x20;       datetime uploaded\_at
+           datetime uploaded_at
 
-&#x20;   }
+       }
 
-&#x20;   SUMMARIES {
+       SUMMARIES {
 
-&#x20;       string summary\_id
+           string summary_id
 
-&#x20;       string user\_id
+           string user_id
 
-&#x20;       string document\_id
+           string document_id
 
-&#x20;       string summary\_text
+           string summary_text
 
-&#x20;       datetime created\_at
+           datetime created_at
 
-&#x20;   }
+       }
 
-&#x20;   SESSIONS {
+       SESSIONS {
 
-&#x20;       string session\_id
+           string session_id
 
-&#x20;       string user\_id
+           string user_id
 
-&#x20;       datetime created\_at
+           datetime created_at
 
-&#x20;   }
+       }
 
-&#x20;   BUDGET\_ENTRIES {
+       BUDGET_ENTRIES {
 
-&#x20;       string entry\_id
+           string entry_id
 
-&#x20;       string user\_id
+           string user_id
 
-&#x20;       string category
+           string category
 
-&#x20;       number amount
+           number amount
 
-&#x20;       string entry\_type
+           string entry_type
 
-&#x20;   }
+       }
 
-&#x20;   BUDGET\_PLANS {
+       BUDGET_PLANS {
 
-&#x20;       string plan\_id
+           string plan_id
 
-&#x20;       string user\_id
+           string user_id
 
-&#x20;       number planned\_income
+           number planned_income
 
-&#x20;   }
+       }
 
-&#x20;   CHAT\_MESSAGES {
+       CHAT_MESSAGES {
 
-&#x20;       string message\_id
+           string message_id
 
-&#x20;       string user\_id
+           string user_id
 
-&#x20;       string document\_id
+           string document_id
 
-&#x20;       string question
+           string question
 
-&#x20;       string answer
+           string answer
 
-&#x20;   }
+       }
 
 ```
 
@@ -417,9 +417,9 @@ private user documents to GitHub.
 * Tesseract OCR installed if local OCR is required
 * Groq API key
 
-### 1\. Clone the repository
+### 1. Clone the repository
 
-``` bash
+```bash
 git clone https://github.com/indupalli-hue/AI-Personal-Finance.git
 cd AI-Personal-Finance
 ```
@@ -427,12 +427,12 @@ cd AI-Personal-Finance
 > Replace the clone URL above with the exact URL of your GitHub
 > repository if it differs.
 
-### 2\. Configure the backend
+### 2. Configure the backend
 
-``` powershell
+```powershell
 cd backend
 python -m venv .venv
-.\\\\.venv\\\\Scripts\\\\Activate.ps1
+.\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 ```
 
@@ -442,7 +442,7 @@ or commit the `.env` file.
 
 Start the backend:
 
-``` powershell
+```powershell
 uvicorn main:app --reload
 ```
 
@@ -450,11 +450,11 @@ Backend local address: `http://127.0.0.1:8000`
 
 API documentation: `http://127.0.0.1:8000/docs`
 
-### 3\. Configure the frontend
+### 3. Configure the frontend
 
 Open a second terminal:
 
-``` powershell
+```powershell
 cd frontend
 npm install
 npm run dev
@@ -485,11 +485,11 @@ documents.
 
 The backend exposes REST endpoints. The main endpoint groups include:
 
-\---
+---
 
 Area                                Example endpoints
 
-\---
+---
 
 Health                              `GET /health`
 
@@ -538,13 +538,13 @@ services.
 
 Run the available backend test suite from the backend directory:
 
-``` powershell
+```powershell
 pytest -q
 ```
 
 Run the frontend production build from the frontend directory:
 
-``` powershell
+```powershell
 npm run build
 ```
 
@@ -572,7 +572,7 @@ a service restarts or redeploys.
 
 ## Project Structure
 
-``` text
+```text
 AI-Personal-Finance/
 â”œâ”€â”€ backend/
 â”‚   â”œâ”€â”€ main.py
@@ -625,53 +625,53 @@ if required by your institution.
 
 
 
-\---
+---
 
 ## Project Diagrams
 
-### 1\. System Architecture
+### 1. System Architecture
 
-!\[System Architecture](docs/diagrams/system-architecture.png)
+![System Architecture](docs/diagrams/system-architecture.png)
 
-### 2\. Use Case Diagram
+### 2. Use Case Diagram
 
-!\[Use Case Diagram](docs/diagrams/use-case-diagram.png)
+![Use Case Diagram](docs/diagrams/use-case-diagram.png)
 
-### 3\. DFD Level 0 – Context Diagram
+### 3. DFD Level 0 – Context Diagram
 
-!\[DFD Level 0](docs/diagrams/data-flow-level-0.jpeg)
+![DFD Level 0](docs/diagrams/data-flow-level-0.jpeg)
 
-### 4\. DFD Level 1 – Detailed Data Flow
+### 4. DFD Level 1 – Detailed Data Flow
 
-!\[DFD Level 1](docs/diagrams/data-flow-level-1.png)
+![DFD Level 1](docs/diagrams/data-flow-level-1.png)
 
-### 5\. Entity Relationship Diagram
+### 5. Entity Relationship Diagram
 
-!\[ER Diagram](docs/diagrams/er-diagram.png)
+![ER Diagram](docs/diagrams/er-diagram.png)
 
-\## Load Testing
-
-
-
-Load testing was performed using \*\*Grafana k6\*\* to evaluate the basic response performance of the deployed frontend and backend.
+## Load Testing
 
 
 
-\### Test Configuration
-
-\- Tool: Grafana k6
-
-\- Virtual Users: 5
-
-\- Test Duration: 30 seconds
-
-\- Frontend: Vercel homepage
-
-\- Backend: Render health endpoint (`/health`)
+Load testing was performed using **Grafana k6** to evaluate the basic response performance of the deployed frontend and backend.
 
 
 
-\### Test Results
+### Test Configuration
+
+- Tool: Grafana k6
+
+- Virtual Users: 5
+
+- Test Duration: 30 seconds
+
+- Frontend: Vercel homepage
+
+- Backend: Render health endpoint (`/health`)
+
+
+
+### Test Results
 
 
 
@@ -689,7 +689,7 @@ Load testing was performed using \*\*Grafana k6\*\* to evaluate the basic respon
 
 
 
-\### Conclusion
+### Conclusion
 
 
 
@@ -697,5 +697,15 @@ Both tested endpoints returned successful responses during the initial test with
 
 
 
-\*\*Testing Scope:\*\* These tests covered only the frontend homepage and backend health endpoint. Authenticated workflows, document uploads, database operations, and AI processing were not included.
+**Testing Scope:** These tests covered only the frontend homepage and backend health endpoint. Authenticated workflows, document uploads, database operations, and AI processing were not included.
+
+
+
+
+
+
+
+
+
+
 
