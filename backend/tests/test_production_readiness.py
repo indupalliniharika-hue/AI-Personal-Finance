@@ -143,3 +143,127 @@ def test_frontend_production_api_and_vercel_config():
     rewrites = vercel_cfg.get("rewrites", [])
     assert any(r.get("source") == "/api/:path*" for r in rewrites)
     assert any(r.get("destination") == "/index.html" for r in rewrites)
+
+
+def test_jwt_and_mongo_safe_diagnostics_never_leak_secrets(monkeypatch, caplog):
+    # 1. Missing JWT_SECRET_KEY
+    monkeypatch.delenv("JWT_SECRET_KEY", raising=False)
+    st = config.get_jwt_config_status()
+    assert st == {
+        "present": False,
+        "length_ok": False,
+        "is_placeholder": False,
+        "has_wrapping_quotes": False,
+        "configured": False,
+    }
+
+    # 2. Too-short JWT_SECRET_KEY
+    monkeypatch.setenv("JWT_SECRET_KEY", "short_secret_value")
+    st_short = config.get_jwt_config_status()
+    assert st_short["present"] is True
+    assert st_short["length_ok"] is False
+    assert st_short["configured"] is False
+    assert "short_secret_value" not in str(st_short)
+
+    # 3. Valid secret with accidental wrapping quotes still flagged accurately
+    monkeypatch.setenv("JWT_SECRET_KEY", '"' + ("a" * 40) + '"')
+    st_quotes = config.get_jwt_config_status()
+    assert st_quotes["has_wrapping_quotes"] is True
+    assert st_quotes["configured"] is True
+
+    # 4. Placeholder token rejected
+    monkeypatch.setenv("JWT_SECRET_KEY", "your-secret-placeholder-12345678901234567890")
+    assert config.get_jwt_config_status()["is_placeholder"] is True
+    assert config.get_jwt_config_status()["configured"] is False
+
+    # 5. MongoDB error classification & safe logging (no URI/credentials leaked)
+    from pymongo.errors import ConfigurationError, OperationFailure, ServerSelectionTimeoutError
+
+    assert database._classify_mongo_error(ServerSelectionTimeoutError("timed out")) == "timeout_or_network_blocked"
+    assert database._classify_mongo_error(OperationFailure("bad auth")) == "authentication_or_permission_failed"
+    assert database._classify_mongo_error(ConfigurationError("DNS query failed for srv")) == "dns_resolution_error"
+    assert database._classify_mongo_error(ConfigurationError("Invalid URI")) == "uri_configuration_error"
+    assert (
+        database._extract_tls_detail(
+            ServerSelectionTimeoutError("SSL handshake failed: [SSL: TLSV1_ALERT_INTERNAL_ERROR] secret")
+        )
+        == "tlsv1_alert_internal_error"
+    )
+    assert (
+        database._extract_tls_detail(ServerSelectionTimeoutError("SSL: CERTIFICATE_VERIFY_FAILED"))
+        == "certificate_verify_failed"
+    )
+    assert database._extract_tls_detail(ServerSelectionTimeoutError("other secret error")) == "unknown"
+
+    database.close_mongo_client()
+    secret_uri = "mongodb+srv://super_secret_user:super_secret_pass@cluster0.example.mongodb.net/mydb"
+    monkeypatch.setenv("MONGO_URI", secret_uri)
+    with patch.object(
+        database,
+        "MongoClient",
+        side_effect=ServerSelectionTimeoutError(f"failed {secret_uri}"),
+    ):
+        with caplog.at_level("WARNING"):
+            res = database.check_database_status()
+    assert res["status"] == "unavailable"
+    assert res["error_code"] == "timeout_or_network_blocked"
+    assert "super_secret_user" not in str(res)
+    assert "super_secret_pass" not in str(res)
+    assert "super_secret_user" not in caplog.text
+    assert "super_secret_pass" not in caplog.text
+    assert "scheme=mongodb+srv" in caplog.text
+    database.close_mongo_client()
+
+
+def test_atlas_tls_diagnostic_never_leaks_hosts_ips_or_secrets(monkeypatch, caplog):
+    from pymongo.errors import ServerSelectionTimeoutError
+
+    secret_host = "secret-cluster-0.hidden.mongodb.net"
+    secret_node = "ac-abc123-shard-00-00.hidden.mongodb.net"
+    secret_uri = f"mongodb+srv://db_admin:db_secret_pw@{secret_host}/finance"
+    monkeypatch.setenv("MONGO_URI", secret_uri)
+
+    fake_srv = MagicMock()
+    fake_srv.target = f"{secret_node}."
+    fake_srv.port = 27017
+
+    fake_txt = MagicMock()
+    fake_txt.strings = [b"authSource=admin&replicaSet=atlas-xyz-shard-0"]
+
+    def fake_resolve(_qname, rdtype):
+        return [fake_srv] if rdtype == "SRV" else [fake_txt]
+
+    with patch.object(database.dns.resolver, "resolve", side_effect=fake_resolve), \
+         patch.object(
+             database,
+             "_probe_node_tls",
+             return_value={
+                 "stage": "tls",
+                 "ok": False,
+                 "detail": "tlsv1_alert_internal_error",
+                 "verify_code": None,
+             },
+         ), \
+         patch.object(
+             database,
+             "MongoClient",
+             side_effect=ServerSelectionTimeoutError(
+                 f"SSL handshake failed: {secret_node}:27017 [SSL: TLSV1_ALERT_INTERNAL_ERROR]"
+             ),
+         ):
+        with caplog.at_level("WARNING"):
+            report = database.run_atlas_tls_diagnostic()
+
+    assert report["srv"]["status"] == "ok"
+    assert report["srv"]["record_count"] == 1
+    assert report["srv"]["ports"] == [27017]
+    assert report["srv"]["txt_keys"] == ["authsource", "replicaset"]
+    assert len(report["nodes"]) == 1
+    assert report["nodes"][0]["default_ca"]["detail"] == "tlsv1_alert_internal_error"
+    assert report["pymongo_ping"]["certifi_ca"]["tls_detail"] == "tlsv1_alert_internal_error"
+
+    combined = f"{report}\n{caplog.text}"
+    for forbidden in (secret_host, secret_node, "db_admin", "db_secret_pw", "atlas-xyz-shard-0", "mongodb+srv://"):
+        assert forbidden not in combined
+
+

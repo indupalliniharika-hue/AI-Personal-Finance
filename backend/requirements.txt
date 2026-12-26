@@ -13,8 +13,20 @@ PyJWT==2.15.1
 groq==1.7.0
 python-dotenv==1.2.4
 pymongo==4.20.3
+# ML / Vector Search (CPU-only)
+# Note: On Linux/Docker, backend/Dockerfile installs CPU-only torch==2.16.0
+# exclusively from https://download.pytorch.org/whl/cpu BEFORE running this file
+# so pip never downloads CUDA / nvidia-* packages from PyPI.
+# On Windows, pip installs the CPU-only torch wheel automatically via sentence-transformers.
+# For manual Linux installs, run first:
+#   pip install "torch==2.16.0" --index-url https://download.pytorch.org/whl/cpu
 faiss-cpu==1.16.1
 sentence-transformers==6.3.0
+# Pin transformers + huggingface-hub below the click>=8.4.0 change introduced in
+# huggingface-hub 1.16.3+ so gTTS==2.5.4 (click>=7.1,<8.2, needed for Punjabi TTS)
+# resolves cleanly with zero dependency conflicts.
+transformers==5.17.0
+huggingface-hub==1.16.1
 numpy==2.4.6
 httpx==0.29.0
 pytest==9.2.0

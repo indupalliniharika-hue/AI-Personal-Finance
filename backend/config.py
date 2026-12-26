@@ -113,6 +113,30 @@ def is_jwt_configured() -> bool:
     return not is_placeholder(secret) and len(secret) >= 32
 
 
+def get_jwt_config_status() -> dict[str, bool]:
+    """Return secret-free diagnostic flags for JWT_SECRET_KEY validation."""
+    raw = os.getenv("JWT_SECRET_KEY")
+    if raw is None:
+        return {
+            "present": False,
+            "length_ok": False,
+            "is_placeholder": False,
+            "has_wrapping_quotes": False,
+            "configured": False,
+        }
+    stripped = raw.strip()
+    has_quotes = len(stripped) >= 2 and stripped[0] == stripped[-1] and stripped[0] in {'"', "'"}
+    placeholder = is_placeholder(stripped)
+    length_ok = len(stripped) >= 32
+    return {
+        "present": bool(stripped),
+        "length_ok": length_ok,
+        "is_placeholder": placeholder,
+        "has_wrapping_quotes": has_quotes,
+        "configured": bool(stripped) and not placeholder and length_ok,
+    }
+
+
 def get_jwt_algorithm() -> str:
     """Return configured JWT signing algorithm (default HS256)."""
     return os.getenv("JWT_ALGORITHM", DEFAULT_JWT_ALGORITHM).strip() or DEFAULT_JWT_ALGORITHM

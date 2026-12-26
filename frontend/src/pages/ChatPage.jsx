@@ -180,8 +180,18 @@ export default function ChatPage() {
 
   if (loading) return <LoadingSpinner label="Loading uploaded documents..." />;
 
-  const activeDocName =
-    docs.find((d) => d.saved_filename === primaryDoc)?.original_filename || primaryDoc;
+  const docDisplayNames = Object.fromEntries(
+    docs.map((d) => [d.saved_filename, d.original_filename || d.saved_filename])
+  );
+  const activeDocName = docDisplayNames[primaryDoc] || primaryDoc;
+  const resolveSourceDisplayName = (source) => {
+    const savedKey = source?.saved_filename || source?.filename || primaryDoc;
+    const mappedFromDocs = docDisplayNames[savedKey];
+    const orig = typeof source?.original_filename === "string" ? source.original_filename.trim() : "";
+    if (orig && orig !== savedKey) return orig;
+    if (mappedFromDocs && mappedFromDocs !== savedKey) return mappedFromDocs;
+    return orig || mappedFromDocs || savedKey || activeDocName;
+  };
 
   return (
     <div className="space-y-5 animate-fade-in">
@@ -397,7 +407,8 @@ export default function ChatPage() {
                             <div key={idx} className="flex items-center gap-1.5">
                               <FileText className="h-3 w-3 shrink-0 text-teal-600" aria-hidden="true" />
                               <span className="truncate">
-                                <strong>{s.filename || primaryDoc}</strong> · {s.label} (relevance: {s.score})
+                                <strong>{resolveSourceDisplayName(s)}</strong>{" "}
+                                · {s.label} (relevance: {s.score})
                               </span>
                             </div>
                           ))}

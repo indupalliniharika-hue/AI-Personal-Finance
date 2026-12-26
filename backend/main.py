@@ -1,11 +1,19 @@
 """FastAPI entry point for the AI Personal Finance Document Explainer backend."""
 
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 
-from config import get_allowed_origins, is_groq_configured, is_jwt_configured
+from config import (
+    get_allowed_origins,
+    get_jwt_config_status,
+    is_groq_configured,
+    is_jwt_configured,
+)
+
+logger = logging.getLogger(__name__)
 from extractor import (
     EmptyDocumentError,
     ScannedPDFError,
@@ -19,6 +27,7 @@ from services.database import (
     check_database_status,
     close_mongo_client,
     ensure_indexes,
+    run_atlas_tls_diagnostic,
     try_save_summary_record,
     try_sync_document_metadata,
     try_update_document_status,
@@ -34,7 +43,22 @@ from utils import resolve_upload_path, save_uploaded_file
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     """Initialize MongoDB indexes once on startup and close the pooled client on shutdown."""
-    ensure_indexes()
+    jwt_diag = get_jwt_config_status()
+    if not jwt_diag["configured"]:
+        logger.warning(
+            "JWT_SECRET_KEY validation failed: present=%s length_ok=%s "
+            "is_placeholder=%s has_wrapping_quotes=%s (requires >= 32 chars, no placeholders)",
+            jwt_diag["present"],
+            jwt_diag["length_ok"],
+            jwt_diag["is_placeholder"],
+            jwt_diag["has_wrapping_quotes"],
+        )
+    else:
+        logger.info("JWT_SECRET_KEY validated successfully.")
+    idx_status = ensure_indexes()
+    logger.info("Startup MongoDB index check status=%s", idx_status.get("status"))
+    if idx_status.get("status") == "unavailable":
+        run_atlas_tls_diagnostic()
     try:
         yield
     finally:

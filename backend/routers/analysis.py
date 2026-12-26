@@ -23,6 +23,7 @@ from services.database import (
     clear_chat_messages,
     get_document_record,
     list_chat_messages,
+    list_document_records,
     try_save_chat_message,
 )
 from services.financial_extractor import (
@@ -104,6 +105,30 @@ def extract_financial_information(
     return {"filename": filename, "file_type": file_type, "extraction_status": "success", **result}
 
 
+def _enrich_sources_with_original_names(
+    sources: list[dict[str, object]],
+    name_map: dict[str, str],
+) -> list[dict[str, object]]:
+    """Replace missing or UUID-fallback original_filename values using MongoDB display names.
+
+    Always preserves `filename` as the internal saved_filename for file access and history.
+    """
+    enriched: list[dict[str, object]] = []
+    for item in sources:
+        if not isinstance(item, dict):
+            continue
+        copy = dict(item)
+        saved_key = str(copy.get("saved_filename") or copy.get("filename") or "")
+        mapped = (name_map.get(saved_key) or "").strip()
+        current_orig = str(copy.get("original_filename") or "").strip()
+        if mapped and (not current_orig or current_orig == saved_key):
+            copy["original_filename"] = mapped
+        elif not current_orig and saved_key:
+            copy["original_filename"] = saved_key
+        enriched.append(copy)
+    return enriched
+
+
 @router.post("/ask/{filename}")
 def ask_document_question(
     filename: str,
@@ -119,17 +144,30 @@ def ask_document_question(
 
     doc_entries: list[dict[str, object]] = []
     primary_file_type = ""
+    primary_original_filename = filename
     for doc_name in unique_filenames:
         file_path = resolve_upload_path(doc_name, user_id=user_id)
         file_type = file_path.suffix.lstrip(".").upper()
         if not primary_file_type:
             primary_file_type = file_type
 
+        display_name = doc_name
+        try:
+            meta = get_document_record(doc_name, user_id=user_id)
+            if meta and isinstance(meta.get("original_filename"), str) and meta["original_filename"].strip():
+                display_name = meta["original_filename"].strip()
+        except (DatabaseConfigurationError, DatabaseConnectionError):
+            pass
+
+        if doc_name == filename:
+            primary_original_filename = display_name
+
         try:
             extracted_type, pages = _safe_extract_pages(file_path)
         except ScannedPDFError as exc:
             return {
                 "filename": doc_name,
+                "original_filename": display_name,
                 "file_type": file_type,
                 "qa_status": "ocr_not_supported",
                 "message": str(exc),
@@ -141,6 +179,7 @@ def ask_document_question(
         doc_entries.append(
             {
                 "saved_filename": doc_name,
+                "original_filename": display_name,
                 "pages": pages,
                 "source_mtime": file_path.stat().st_mtime,
             }
@@ -157,6 +196,7 @@ def ask_document_question(
                 top_k=payload.top_k,
                 response_language=payload.response_language,
                 user_id=user_id,
+                original_filename=str(single["original_filename"]),
             )
         else:
             result = answer_question_multi(
@@ -178,6 +218,17 @@ def ask_document_question(
             detail="An unexpected error occurred while answering your question.",
         ) from exc
 
+    # Always enrich returned/persisted sources with MongoDB original_filename while keeping saved_filename intact
+    name_map = {
+        str(entry["saved_filename"]): str(entry["original_filename"])
+        for entry in doc_entries
+    }
+    enriched_sources = _enrich_sources_with_original_names(
+        list(result.get("sources") or []),
+        name_map,
+    )
+    result["sources"] = enriched_sources
+
     lang_code = "en"
     if isinstance(result.get("response_language"), dict):
         lang_code = str(result["response_language"].get("code") or "en")
@@ -187,12 +238,13 @@ def ask_document_question(
         answer=str(result.get("answer") or ""),
         language_code=lang_code,
         answer_found=bool(result.get("answer_found", False)),
-        sources=list(result.get("sources") or []),
+        sources=enriched_sources,
         user_id=user_id,
     )
 
     return {
         "filename": filename,
+        "original_filename": primary_original_filename,
         "file_type": primary_file_type,
         "qa_status": "success",
         "chat_sync": chat_sync,
@@ -215,6 +267,21 @@ def get_chat_history(
         return {"filename": filename, "count": 0, "database_status": "not_configured", "message": str(exc), "messages": []}
     except DatabaseConnectionError as exc:
         return {"filename": filename, "count": 0, "database_status": "connection_error", "message": str(exc), "messages": []}
+
+    name_map: dict[str, str] = {}
+    try:
+        for rec in list_document_records(user_id=user_id):
+            saved = rec.get("saved_filename")
+            orig = rec.get("original_filename")
+            if isinstance(saved, str) and isinstance(orig, str) and orig.strip():
+                name_map[saved] = orig.strip()
+    except (DatabaseConfigurationError, DatabaseConnectionError):
+        pass
+
+    for msg in messages:
+        if isinstance(msg, dict) and isinstance(msg.get("sources"), list):
+            msg["sources"] = _enrich_sources_with_original_names(msg["sources"], name_map)
+
     return {"filename": filename, "count": len(messages), "database_status": "connected", "messages": messages}
 
 
