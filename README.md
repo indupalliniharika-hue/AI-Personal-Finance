@@ -534,3 +534,42 @@ if required by your institution.
 
 
 
+
+---
+
+## Project Diagrams
+
+### 1. System Architecture
+![System Architecture](docs/diagrams/system-architecture.png)
+
+### 2. Use Case Diagram
+![Use Case Diagram](docs/diagrams/use-case-diagram.png)
+
+### 3. DFD Level 0 – Context Diagram
+![DFD Level 0](docs/diagrams/data-flow-level-0.jpeg)
+
+### 4. DFD Level 1 – Detailed Data Flow
+![DFD Level 1](docs/diagrams/data-flow-level-1.png)
+
+### 5. Entity Relationship Diagram
+![ER Diagram](docs/diagrams/er-diagram.png)
+
+
+---
+
+## Project Diagrams
+
+### 1. System Architecture
+![System Architecture](docs/diagrams/system-architecture.png)
+
+### 2. Use Case Diagram
+![Use Case Diagram](docs/diagrams/use-case-diagram.png)
+
+### 3. DFD Level 0 – Context Diagram
+![DFD Level 0](docs/diagrams/data-flow-level-0.jpeg)
+
+### 4. DFD Level 1 – Detailed Data Flow
+![DFD Level 1](docs/diagrams/data-flow-level-1.png)
+
+### 5. Entity Relationship Diagram
+![ER Diagram](docs/diagrams/er-diagram.png)
