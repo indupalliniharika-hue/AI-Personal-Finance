@@ -15,6 +15,7 @@ import dns.resolver
 from pymongo import ASCENDING, DESCENDING, MongoClient
 from pymongo.database import Database
 from pymongo.errors import (
+    AutoReconnect,
     ConfigurationError,
     ConnectionFailure,
     DuplicateKeyError,
@@ -159,10 +160,11 @@ def _get_database(*, ping: bool = False) -> tuple[MongoClient, Database]:
                     maxPoolSize=20,
                     minPoolSize=1,
                     maxIdleTimeMS=45000,
-                    serverSelectionTimeoutMS=5000,
-                    connectTimeoutMS=5000,
-                    socketTimeoutMS=8000,
+                    serverSelectionTimeoutMS=15000,
+                    connectTimeoutMS=10000,
+                    socketTimeoutMS=15000,
                     retryWrites=True,
+                    retryReads=True,
                 )
                 _mongo_client = client
                 _mongo_client_uri = uri
@@ -461,6 +463,47 @@ def _user_scope(saved_filename_or_query: dict[str, Any], user_id: str | None) ->
     return query
 
 
+def _log_user_op_error(operation: str, exc: BaseException, *, retrying: bool = False) -> str:
+    """Safely log a MongoDB user operation error without exposing PII, tokens, or URIs."""
+    error_code = _classify_mongo_error(exc)
+    tls_detail = _extract_tls_detail(exc) if error_code == "tls_handshake_error" else "n/a"
+    if retrying:
+        logger.warning(
+            "Transient MongoDB error during %s; retrying once: error_type=%s error_code=%s tls_detail=%s",
+            operation,
+            type(exc).__name__,
+            error_code,
+            tls_detail,
+        )
+    else:
+        logger.warning(
+            "MongoDB %s failed: error_type=%s error_code=%s tls_detail=%s db_name=%s",
+            operation,
+            type(exc).__name__,
+            error_code,
+            tls_detail,
+            get_mongo_db_name(),
+        )
+    return error_code
+
+
+def _find_user_with_retry(operation: str, query: dict[str, Any]) -> dict[str, Any] | None:
+    """Execute a read-only user lookup with one safe retry on transient connection errors."""
+    for attempt in range(2):
+        try:
+            _, db = _get_database()
+            return db["users"].find_one(query, {"_id": 0})
+        except ServerSelectionTimeoutError:
+            # Subclass of AutoReconnect; do not double a full 15s server selection timeout
+            raise
+        except (AutoReconnect, NetworkTimeout) as exc:
+            if attempt == 0:
+                _log_user_op_error(operation, exc, retrying=True)
+                continue
+            raise
+    return None
+
+
 def create_user(
     *,
     full_name: str,
@@ -468,7 +511,6 @@ def create_user(
     password_hash: str,
 ) -> dict[str, Any]:
     """Insert a new user record with a unique index on normalized email."""
-    client = None
     normalized = email.strip().lower()
     try:
         _, db = _get_database()
@@ -491,30 +533,38 @@ def create_user(
     except DuplicateKeyError as exc:
         raise DuplicateUserError("An account with this email already exists.") from exc
     except PyMongoError as exc:
-        raise DatabaseConnectionError("Failed to create user account in MongoDB.") from exc
+        error_code = _log_user_op_error("create_user", exc)
+        raise DatabaseConnectionError(
+            "Failed to create user account in MongoDB.",
+            error_code=error_code,
+        ) from exc
 
 
 def get_user_by_email(email: str) -> dict[str, Any] | None:
     """Fetch a user record (including password_hash for server-side verification) by email."""
-    client = None
     normalized = (email or "").strip().lower()
     try:
-        client, db = _get_database()
-        doc = db["users"].find_one({"email_normalized": normalized}, {"_id": 0})
+        doc = _find_user_with_retry("get_user_by_email", {"email_normalized": normalized})
         return _serialize_doc(doc)
     except PyMongoError as exc:
-        raise DatabaseConnectionError("Failed to look up user account in MongoDB.") from exc
+        error_code = _log_user_op_error("get_user_by_email", exc)
+        raise DatabaseConnectionError(
+            "Failed to look up user account in MongoDB.",
+            error_code=error_code,
+        ) from exc
 
 
 def get_user_by_id(user_id: str) -> dict[str, Any] | None:
     """Fetch a user record by user_id."""
-    client = None
     try:
-        client, db = _get_database()
-        doc = db["users"].find_one({"user_id": user_id}, {"_id": 0})
+        doc = _find_user_with_retry("get_user_by_id", {"user_id": user_id})
         return _serialize_doc(doc)
     except PyMongoError as exc:
-        raise DatabaseConnectionError("Failed to read user account from MongoDB.") from exc
+        error_code = _log_user_op_error("get_user_by_id", exc)
+        raise DatabaseConnectionError(
+            "Failed to read user account from MongoDB.",
+            error_code=error_code,
+        ) from exc
 
 
 def save_document_metadata(

@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
 from fastapi import Response
 
 import config
@@ -69,7 +70,11 @@ def test_mongodb_singleton_pool_and_shutdown_cleanup(monkeypatch):
         _, kwargs = mock_ctor.call_args
         assert kwargs["maxPoolSize"] == 20
         assert kwargs["minPoolSize"] == 1
+        assert kwargs["serverSelectionTimeoutMS"] == 15000
+        assert kwargs["connectTimeoutMS"] == 10000
+        assert kwargs["socketTimeoutMS"] == 15000
         assert kwargs["retryWrites"] is True
+        assert kwargs["retryReads"] is True
 
         # Per-request helpers must NOT close the shared pooled client
         database.get_user_by_id("nonexistent")
@@ -265,5 +270,94 @@ def test_atlas_tls_diagnostic_never_leaks_hosts_ips_or_secrets(monkeypatch, capl
     combined = f"{report}\n{caplog.text}"
     for forbidden in (secret_host, secret_node, "db_admin", "db_secret_pw", "atlas-xyz-shard-0", "mongodb+srv://"):
         assert forbidden not in combined
+
+
+def test_user_lookup_transient_retry_recovery_and_safe_logging(caplog):
+    from pymongo.errors import AutoReconnect, NetworkTimeout, ServerSelectionTimeoutError
+
+    private_email = "private.student@example.com"
+    private_uid = "user_secret_id_98765"
+    private_hash = "$argon2id$secret_hash_value"
+    fake_user = {"user_id": private_uid, "email": private_email, "full_name": "Student"}
+
+    # 1. get_user_by_email recovers after one transient AutoReconnect
+    users_coll = MagicMock()
+    users_coll.find_one.side_effect = [
+        AutoReconnect(f"dropped connection for {private_email}"),
+        fake_user,
+    ]
+    fake_db = {"users": users_coll}
+    with patch.object(database, "_get_database", return_value=(None, fake_db)), \
+         caplog.at_level("WARNING"):
+        found = database.get_user_by_email(private_email)
+    assert found == fake_user
+    assert users_coll.find_one.call_count == 2
+    assert "retrying once" in caplog.text
+    assert private_email not in caplog.text
+
+    # 2. get_user_by_id recovers after one transient NetworkTimeout
+    caplog.clear()
+    users_coll.find_one.reset_mock()
+    users_coll.find_one.side_effect = [
+        NetworkTimeout(f"timeout reading {private_uid}"),
+        fake_user,
+    ]
+    with patch.object(database, "_get_database", return_value=(None, fake_db)), \
+         caplog.at_level("WARNING"):
+        found_by_id = database.get_user_by_id(private_uid)
+    assert found_by_id == fake_user
+    assert users_coll.find_one.call_count == 2
+    assert "retrying once" in caplog.text
+    assert private_uid not in caplog.text
+
+    # 3. Exhausted transient retries raise DatabaseConnectionError with safe error_code and no PII
+    caplog.clear()
+    users_coll.find_one.reset_mock()
+    users_coll.find_one.side_effect = [
+        AutoReconnect(f"fail1 {private_email}"),
+        AutoReconnect(f"fail2 {private_email} mongodb+srv://u:p@host"),
+    ]
+    with patch.object(database, "_get_database", return_value=(None, fake_db)), \
+         caplog.at_level("WARNING"):
+        with pytest.raises(database.DatabaseConnectionError) as exc_info:
+            database.get_user_by_email(private_email)
+    assert exc_info.value.error_code == "connection_error"
+    assert "Failed to look up user account in MongoDB." in str(exc_info.value)
+    assert users_coll.find_one.call_count == 2
+    assert "MongoDB get_user_by_email failed:" in caplog.text
+    assert "error_type=AutoReconnect" in caplog.text
+    for forbidden in (private_email, "mongodb+srv://", "u:p@host", "fail2"):
+        assert forbidden not in caplog.text
+
+    # 4. Non-retryable ServerSelectionTimeoutError fails immediately (no retry) and logs safe tls_detail
+    caplog.clear()
+    users_coll.find_one.reset_mock()
+    users_coll.find_one.side_effect = ServerSelectionTimeoutError(
+        f"SSL handshake failed: [SSL: TLSV1_ALERT_INTERNAL_ERROR] {private_uid}"
+    )
+    with patch.object(database, "_get_database", return_value=(None, fake_db)), \
+         caplog.at_level("WARNING"):
+        with pytest.raises(database.DatabaseConnectionError) as exc_info:
+            database.get_user_by_id(private_uid)
+    assert exc_info.value.error_code == "tls_handshake_error"
+    assert users_coll.find_one.call_count == 1
+    assert "tls_detail=tlsv1_alert_internal_error" in caplog.text
+    assert private_uid not in caplog.text
+
+    # 5. create_user logs safe diagnostic without leaking email or password hash
+    caplog.clear()
+    users_coll.insert_one.side_effect = ServerSelectionTimeoutError(
+        f"insert failed {private_email} {private_hash}"
+    )
+    with patch.object(database, "_get_database", return_value=(None, fake_db)), \
+         patch.object(database, "_indexes_ensured", True), \
+         caplog.at_level("WARNING"):
+        with pytest.raises(database.DatabaseConnectionError) as exc_info:
+            database.create_user(full_name="Test", email=private_email, password_hash=private_hash)
+    assert exc_info.value.error_code == "timeout_or_network_blocked"
+    assert "MongoDB create_user failed:" in caplog.text
+    for forbidden in (private_email, private_hash, "insert failed"):
+        assert forbidden not in caplog.text
+
 
 
